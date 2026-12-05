@@ -1,0 +1,95 @@
+{
+  "name": "@roydawsoniv/wcag-auditor",
+  "version": "2.0.0",
+  "description": "Evidence-oriented accessibility quality gates for rendered web UI, framework diagnostics, native applications, and manual review.",
+  "type": "module",
+  "bin": {
+    "wcag-auditor": "./src/cli.mjs"
+  },
+  "main": "./src/index.mjs",
+  "types": "./types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./types/index.d.ts",
+      "import": "./src/index.mjs"
+    },
+    "./adapters": {
+      "types": "./types/adapters.d.ts",
+      "import": "./src/adapters/index.mjs"
+    },
+    "./reporters": {
+      "types": "./types/reporters.d.ts",
+      "import": "./src/reporters/index.mjs"
+    },
+    "./schema/config": "./src/schemas/config.schema.json",
+    "./schema/run": "./src/schemas/run.schema.json",
+    "./schema/evidence": "./src/schemas/evidence.schema.json",
+    "./schema/native-evidence": "./src/schemas/native-evidence.schema.json"
+  },
+  "files": [
+    "src",
+    "types",
+    "docs",
+    "examples",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "MIGRATION.md"
+  ],
+  "scripts": {
+    "audit": "node ./src/cli.mjs run",
+    "lint": "node ./scripts/lint.mjs",
+    "test": "node --unhandled-rejections=strict --throw-deprecation --test --test-reporter=spec ./tests/*.test.mjs",
+    "test:cli": "node ./scripts/test-cli.mjs",
+    "package:check": "node ./scripts/package-check.mjs",
+    "check": "npm run lint && npm run typecheck && npm run schema:check && npm run test:coverage && npm run test:cli && npm run package:check",
+    "verify": "npm run check",
+    "typecheck": "tsc -p ./tests/types/tsconfig.json",
+    "schema:check": "node ./scripts/schema-check.mjs",
+    "test:coverage": "node --experimental-test-coverage --test --test-reporter=spec --test-coverage-lines=80 --test-coverage-branches=65 --test-coverage-functions=80 ./tests/*.test.mjs"
+  },
+  "keywords": [
+    "accessibility",
+    "a11y",
+    "wcag",
+    "wcag-2.2",
+    "axe-core",
+    "playwright",
+    "svelte",
+    "astro",
+    "tauri",
+    "bevy",
+    "godot",
+    "sarif",
+    "junit"
+  ],
+  "author": "Roy Dawson IV",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.11.0"
+  },
+  "peerDependencies": {
+    "@axe-core/playwright": ">=4.10.0 <5",
+    "playwright": ">=1.50.0 <2",
+    "svelte": ">=5.0.0 <7"
+  },
+  "peerDependenciesMeta": {
+    "@axe-core/playwright": {
+      "optional": true
+    },
+    "playwright": {
+      "optional": true
+    },
+    "svelte": {
+      "optional": true
+    }
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3"
+  }
+}

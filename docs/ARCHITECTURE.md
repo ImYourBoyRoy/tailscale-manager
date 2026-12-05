@@ -1,0 +1,258 @@
+# Architecture
+
+Tailscale Manager is a Tauri v2 desktop application: a Rust backend that owns all logic and a
+Svelte 5 web view that only presents it. It is an unofficial front end for the official
+`tailscale` command-line client.
+
+This document describes the repository as of 2026-12-04 and was written from the source. Which
+parts have been tested on real hardware is tracked separately in [SUPPORT_MATRIX.md](SUPPORT_MATRIX.md).
+
+## Responsibilities
+
+The rule is **Rust decides, the web layer presents.** Every decision (what the state is, which
+warnings apply, whether a notification is due, whether an input is allowed) is made in Rust, in
+pure, unit-tested functions where possible. The web layer receives ready-made results and renders them.
+
+| Layer | Owns | Must not |
+| --- | --- | --- |
+| **Rust** (`src-tauri/src/`) | Everything with logic or side effects: the `tailscale` CLI, the daemon's LocalAPI, the Tailscale API, the OS keychain, input validation, privilege elevation, JSON parsing into typed structs, derived facts (connection path, key-expiry state, warnings), notification rules, persistence, status polling, tray, autostart and the MCP server. | Generate CSS or HTML. |
+| **Svelte / TypeScript** (`src/`) | Presentation: rendering state, collecting input, keyboard shortcuts and the command palette, calling Tauri commands, theme and layout state (kept in local storage). | Duplicate validation or policy, derive business rules, build CLI arguments, or talk to Tailscale or the network directly. |
+| **CSS** (`src/styles/`) | All styling, built on the tokens in [BRAND_GUIDE.md](../BRAND_GUIDE.md). | Appear anywhere else: no inline styles and no `<style>` blocks in components. |
+
+Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Module map
+
+### Backend: `src-tauri/src/`
+
+| File | Role |
+| --- | --- |
+| `main.rs` | Binary entry point. With `--mcp-stdio` it runs a headless MCP server on stdin/stdout; otherwise it starts the app. |
+| `lib.rs` | Wiring only: registers plugins (single-instance first, window-state, opener, notification, autostart), managed state (`AppState`, `Monitor`, `ApiState`, stores), the IPC handler and "close to tray"; starts the MCP server, the tray and the monitor. |
+| `commands.rs` | Every `#[tauri::command]`, kept thin, plus shared operations used by both the UI and the tray (toggle connection, stop exit node, switch account) and `ApiState` (Tailscale API client plus credential store). |
+| `tailscale.rs` | `TailscaleCli`: binary discovery per OS, `run_cmd` and `run_cmd_elevated` (pkexec / osascript / UAC), input validation (`validate_target`, `validate_charset`, `is_elevation_safe`), argument redaction, JSON models (`TailscaleStatus`, `TailscalePeer`, `TailscalePrefs`, ...), ping parsing, browser sign-in handling. The only path that changes Tailscale state. |
+| `localapi.rs` | Read-only client for the daemon's LocalAPI over a Unix socket (`status`, `prefs`, `profiles`, and the IPN bus `watch-ipn-bus`). Socket candidates are the Linux paths (`TS_SOCKET`, `/var/run/tailscale/tailscaled.sock`, `/run/tailscale/tailscaled.sock`); on non-Unix targets it returns an error and callers use the CLI. Never mutates daemon state. |
+| `monitor.rs` | The single status poller shared by window, tray and notifications. Reads status through LocalAPI when it works (60 s cool-down after a failure) and the CLI otherwise; adaptive cadence (about 4 s with the window visible, 30 s hidden); the IPN bus wakes it immediately on daemon changes; derives insights, saves account snapshots, delivers notifications, updates the tray and emits `status-update` / `status-error`. |
+| `insights.rs` | Pure functions that turn a raw status into a UI-ready `StatusBundle`: per-peer connection path (direct, relay, idle, offline), key-expiry state, tailnet counts, warnings. |
+| `events.rs` | Pure decision of which desktop notifications a status change deserves (key-expiry thresholds, connection changes, exit node offline, optional device online/offline). At most 3 per change. |
+| `settings.rs` | App preferences owned by Rust (launch at login, start in tray, close to tray, notification toggles), persisted to `settings.json`. |
+| `tray.rs` | Status-aware tray / menu-bar icon (on, off, attention), tooltip, and a menu rebuilt only when its content changes: status line, Open, Connect or Disconnect, Stop using exit node, Switch account submenu, Quit. |
+| `accounts.rs` | Multi-account support: parses `tailscale switch --list`, friendly labels, per-account `api_enabled` flag, and per-account device snapshots (`source` is local or `api`) in `accounts.json` (`AccountStore`). |
+| `tsapi.rs` | Client for the Tailscale control-plane API (`https://api.tailscale.com`, read-only device listing) with API-token and OAuth-client authentication; redacted `Debug`, fixed error text, no redirects. |
+| `credentials.rs` | `CredentialStore` over the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service through a pure-Rust client). Blocking calls; callers use `spawn_blocking`. |
+| `diagnostics.rs` | Setup check: CLI present and recent enough (1.60.0 recommended), daemon reachable, permission to control it, sign-in state, operator, MCP port, keychain availability. |
+| `mcp_server.rs` | Embedded axum HTTP server on `127.0.0.1:46382`, auth guard (bearer token, `Origin` and `Host` checks), JSON-RPC dispatch, tool definitions, token creation, `write_private_file`, and the stdio transport. |
+| `tailscale_update.rs` | Tailscale client version check and upgrade through apt (Linux), Homebrew (macOS) or winget (Windows). |
+| `app_update.rs` | Updates of this app. Classifies the install (AppImage, macOS app, Windows installer, Linux package, disk image, development, other) to decide whether it can replace itself; checks the signed release manifest through `tauri-plugin-updater` (about twice a day, or on demand); downloads with progress and signature verification; installs and restarts; remembers skipped and announced versions (`app-update.json`) and a "just updated" marker so the window reopens after a restart; sends one notification per version and feeds the tray entry. Publishes one `AppUpdateState` through the `app-update` event; the UI never infers anything. Tested end to end against a local release server (tampered package, downgrade attempt, unreachable server). |
+| `debug_logger.rs` | `DebugLogger`: 500-entry in-memory ring buffer; emits `debug-log-event`. |
+
+`build.rs` runs `tauri-build`. `tauri.conf.json` holds window, bundle and CSP settings.
+`capabilities/default.json` grants the main window `core:event:default` only.
+
+### Frontend: `src/`
+
+| Path | Role |
+| --- | --- |
+| `main.ts`, `App.svelte` | Mounts the app; shell with navigation, theme switch, global shortcuts, debug console toggle. |
+| `lib/nav.ts` | The page list shared by the sidebar, `Ctrl/Cmd 1-8` shortcuts and the command palette. |
+| `lib/views/` | One file per page: `Overview`, `Devices`, `ExitNodes`, `Settings`, `Network`, `Accounts`, `Updates`, `Agents`. |
+| `lib/ui/` | Reusable pieces: `Dialog` (native `<dialog>`), `Menu`, `Toggle`, `Toasts`, `CopyButton`, `PageHeader`, `DebugConsole`, `AccountSwitcher`, `BrandMark`, `CommandPalette` (`Ctrl/Cmd K`), `SetupCheck`, `AppSettingsCard` ("This app"). |
+| `lib/state/` | Svelte 5 rune state: `app.svelte.ts` (status, theme, navigation, debug panel) and `toast.svelte.ts`. Status arrives from the `status-update` event; a 15 s watchdog refresh covers a stalled monitor, and accounts are re-read about every 30 s. |
+| `lib/tauriApi.ts` | The only place that calls `invoke()` and `listen()`. Serves `mock.ts` data when not running inside Tauri. |
+| `lib/types.ts` | TypeScript mirrors of the serialised Rust structs. |
+| `lib/mock.ts` | Fictional tailnet for `npm run dev`. |
+| `lib/format.ts`, `lib/collections.ts` | Pure presentation helpers (bytes, durations, sorting). Tested with vitest (`npm test`, `src/**/*.test.ts`). |
+| `styles/` | `tokens.css` (design tokens, light and dark), `base.css`, `layout.css`, `components.css`, `utilities.css`, imported through `index.css`. `scripts/check-tokens.mjs` verifies the light and dark token sets stay consistent and runs as part of `npm run check`. |
+
+## Data flow
+
+```mermaid
+flowchart LR
+  subgraph WebView["Web view (Svelte 5, presentation only)"]
+    V["views / ui / state / command palette"] --> API["tauriApi.ts"]
+    API -. "not in Tauri (npm run dev)" .-> MOCK["mock.ts (fictional data)"]
+  end
+
+  API -- "invoke(command, args)" --> CMD["commands.rs #[tauri::command]"]
+  MON["monitor.rs (single shared poller)"] -- "events: status-update, status-error" --> API
+  LOG["debug_logger.rs"] -- "event: debug-log-event" --> API
+  OS_DROP["OS file drop"] -- "event: tauri://drag-drop" --> API
+
+  subgraph Rust["Rust backend (Rust decides)"]
+    CMD --> CLI["tailscale.rs (validate, then run)"]
+    CMD --> ACC["accounts.rs"]
+    CMD --> SET["settings.rs"]
+    CMD --> UPD["tailscale_update.rs"]
+    CMD --> APPUPD["app_update.rs"]
+    CMD --> DIAG["diagnostics.rs"]
+    CMD --> TSAPI["tsapi.rs (read-only API client)"]
+    CMD --> CRED["credentials.rs"]
+    MON -- "fast path (read-only)" --> LAPI["localapi.rs"]
+    MON -- "fallback" --> CLI
+    LAPI -- "IPN bus wakes monitor" --> MON
+    MON --> INS["insights.rs"]
+    MON --> EVT["events.rs"] --> NOTIF["desktop notifications"]
+    MON --> TRAYM["tray.rs"]
+    TRAYM -- "menu actions" --> CMD
+    MCP["mcp_server.rs (axum 127.0.0.1:46382, or stdio)"] --> CLI
+    CLI --> LOG
+    ACC --> FILE1[("accounts.json (owner-only)")]
+    SET --> FILE3[("settings.json (owner-only)")]
+    MCP --> FILE2[("mcp-token (owner-only)")]
+    CRED --> KC[("OS keychain: API credentials")]
+  end
+
+  CLI -- "argument vector, no shell" --> TS["tailscale CLI"]
+  CLI -- "pkexec / osascript / UAC (allow-listed args)" --> TS
+  TS --> D["tailscaled"]
+  LAPI -- "Unix socket (Linux)" --> D
+  TSAPI -- "HTTPS, Authorization header" --> TSCLOUD["api.tailscale.com"]
+  AGENT["AI agent / curl"] -- "HTTP + Bearer token" --> MCP
+  UPD -- "apt / brew / winget" --> PM["system package manager"]
+```
+
+Typical read: the monitor reads status through LocalAPI (or the CLI as a fallback), parses it,
+derives insights, throttle-saves a snapshot of the active account, decides on notifications,
+updates the tray, and emits `status-update`; the web view just renders the bundle. A view that
+needs the latest value calls `get_status_bundle` (cached) or `refresh_status` (forced). A write
+goes through a command and the CLI, is validated first, rejected with an error string if any value
+is unsafe, and wakes the monitor so the UI updates without waiting for the next poll.
+
+Live view of another account: the user saves a read-only credential (`set_account_api`). Rust
+validates it against the API, stores it in the keychain and sets `api_enabled` in `accounts.json`.
+`refresh_live_accounts` then reads that account's devices through `tsapi.rs` and saves them as a
+snapshot with `source = "api"`, which the Devices and Accounts pages label "via API".
+
+## IPC commands
+
+Generated from the `#[tauri::command]` functions in `src-tauri/src/commands.rs` (40 commands, all
+registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes arguments in camelCase
+(`filePath`); Tauri maps them to the snake_case parameters below. Fallible commands return
+`Result<T, String>`; the error string is shown to the user.
+
+| Command | Arguments | Returns | What it does (CLI call) |
+| --- | --- | --- | --- |
+| `get_status_bundle` | none | `StatusBundle` | Latest status from the shared monitor (one fetch if nothing is cached yet). |
+| `refresh_status` | none | `StatusBundle` | Forces a fresh read now (LocalAPI, else `tailscale status --json`) through the monitor, so notifications, snapshots and the tray stay in step. |
+| `get_prefs` | none | `TailscalePrefs` | Live preferences: LocalAPI `prefs` where it works, else `tailscale debug prefs`. |
+| `get_netcheck` | none | `NetcheckResult` | `tailscale netcheck --format=json`. |
+| `get_derp_regions` | none | `Vec<DerpRegion>` | `tailscale debug derp-map` (region names). |
+| `run_diagnostics` | none | `Diagnostics` | Setup check (CLI, version, daemon, permissions, sign-in, operator, MCP port, and a read-only keychain probe). |
+| `tailscale_up` | `opts: TailscaleUpOptions` | `String` | `tailscale up` with validated flags. |
+| `tailscale_down` | none | `String` | `tailscale down`. |
+| `tailscale_set` | `opts: TailscaleSetOptions` | `String` | `tailscale set` with only the supplied, validated flags. |
+| `suggest_exit_node` | none | `Option<String>` | `tailscale exit-node suggest`; `None` when there is no suggestion. |
+| `tailscale_logout` | none | `String` | `tailscale logout`. |
+| `grant_operator` | none | `String` | Elevated `tailscale set --operator=<current user>` (Linux). |
+| `get_lock_status` | none | `String` | `tailscale lock status --json`. |
+| `get_serve_status` | none | `String` | `tailscale serve status --json`. |
+| `get_funnel_status` | none | `String` | `tailscale funnel status --json`. |
+| `send_file` | `target`, `file_path` | `String` | Taildrop: `tailscale file cp <file> <target>:`. |
+| `receive_files` | none | `Vec<String>` | `tailscale file get --conflict=rename <Downloads>`; returns the new file names. |
+| `ping_peer` | `target` | `PingResult` | `tailscale ping --c=3 --until-direct=false --timeout=5s <target>`. |
+| `forget_peer` | `target` | `String` | `tailscale forget <target>`. |
+| `generate_auth_url` | none | `String` (URL) | Browser sign-in for a signed-out device (`tailscale up`); keeps the pending process so it can be cancelled. |
+| `add_account` | none | `String` (URL) | `tailscale login` for an additional account, keeping the current one signed in. |
+| `cancel_login` | none | `()` | Drops the pending sign-in process. |
+| `list_accounts` | none | `Vec<AccountView>` | `tailscale switch --list --json` merged with labels and snapshot summaries. |
+| `get_account_snapshots` | none | `HashMap<String, Snapshot>` | Reads stored per-account device snapshots (no CLI call). |
+| `switch_account` | `id` | `String` | Snapshots the outgoing account, then `tailscale switch <id>`. |
+| `remove_account` | `id` | `String` | `tailscale switch remove <id>`; forgets the stored label and snapshot. |
+| `set_account_label` | `key`, `label` | `()` | Stores a friendly label (length-limited) in `accounts.json`. |
+| `set_account_api` | `key`, `input: ApiCredentialInput` (`kind` = `api_key` or `oauth`, `secret`, `client_id?`) | `ApiCheckView` (device and online counts) | Validates the credential against the Tailscale API, stores it in the OS keychain and sets `api_enabled` for the account. |
+| `remove_account_api` | `key` | `()` | Deletes the stored credential, clears the API token cache and clears `api_enabled`. |
+| `refresh_live_accounts` | none | `Vec<LiveRefresh>` | For every non-connected account with a credential, reads its devices through the API and saves them as an `api` snapshot; reports per-account success or error. |
+| `get_app_settings` | none | `AppSettingsView` | App settings plus whether the OS login item really exists. |
+| `set_app_settings` | `settings: AppSettings` | `AppSettingsView` | Saves `settings.json` and enables or disables launch at login. |
+| `test_notification` | none | none | Shows a test desktop notification. |
+| `check_update` | none | `UpdateCheckResult` | `tailscale version` plus apt-cache, brew livecheck or winget search (the Tailscale client, not this app). |
+| `get_app_update` | none | `AppUpdateState` | Current state of this app's updates. |
+| `check_app_update` | none | `AppUpdateState` | User-initiated check; failures are reported in the state. |
+| `download_app_update` | none | `AppUpdateState` | Downloads and verifies the offered package; progress arrives as `app-update` events. Refused when this install cannot replace itself. |
+| `install_app_update` | none | `()` | Installs the verified package and restarts; only returns when it failed. |
+| `skip_app_update` | `version` | `AppUpdateState` | Stops offering and notifying about that version. |
+| `dismiss_app_update_notice` | none | `AppUpdateState` | Clears the one-session "updated from" banner. |
+| `upgrade_tailscale` | none | `String` | Elevated package-manager upgrade (apt via pkexec, brew, winget via UAC). |
+| `open_url` | `url` | `()` | Opens an `https://` URL in the system browser; anything else is refused. |
+| `get_debug_logs` | none | `Vec<LogEntry>` | Returns the ring buffer. |
+| `clear_debug_logs` | none | none | Clears the ring buffer. |
+| `get_mcp_info` | none | `McpInfo` (endpoint, port, token, listening, error) | What the AI agents page shows. |
+| `mcp_local_call` | `method`, `params?` | JSON-RPC response | Runs a JSON-RPC request in process for the tool tester (no HTTP, no token). |
+
+To regenerate this list after a change:
+
+```bash
+grep -A2 '#\[tauri::command\]' src-tauri/src/commands.rs | grep -E 'fn [a-z_]+'
+```
+
+### MCP interface (not IPC)
+
+- HTTP: `POST /mcp` (JSON-RPC 2.0, protocol `2025-06-18`), `GET /mcp`, `GET /api/status` and
+  `GET /api/peers` require the bearer token. `GET /` is an unauthenticated liveness probe.
+- stdio: `tailscale-manager --mcp-stdio` serves the same JSON-RPC methods over stdin/stdout, one
+  message per line, with no window and no token (the parent process owns the pipes). On a Windows
+  release build, which has no console, use the HTTP endpoint instead.
+- Read-only tools: `get_status`, `list_peers`, `list_accounts`, `run_netcheck`, `get_logs`.
+- Write tools: `connect`, `disconnect`, `switch_account`, `set_exit_node`.
+
+## Events
+
+| Event | Direction | Payload | Use |
+| --- | --- | --- | --- |
+| `status-update` | Rust to web view | `StatusBundle` | Emitted by the monitor after each successful poll; the UI applies it instead of polling. |
+| `status-error` | Rust to web view | error string | Emitted when a poll fails. |
+| `app-update` | Rust to web view | `AppUpdateState` | Every change of this app's update state (checking, available, download progress, ready, failed). |
+| `navigate` | Rust to web view | page id | The tray's update entry opens the Updates page. |
+| `debug-log-event` | Rust to web view | `LogEntry` | Live Debug console. |
+| `tauri://drag-drop` | Tauri core to web view | `{ paths: string[] }` | Dropping files on the Devices page starts a Taildrop send. |
+
+`tauriApi.ts` subscribes to these events. The web view is granted `core:event:allow-listen` and `allow-unlisten` only; the updater plugin is used from Rust and exposes nothing to the window.
+
+## Files written to disk
+
+`<config dir>` and `<data dir>` are Tauri's `app_config_dir` and `app_data_dir` for the
+identifier `com.imyourboyroy.tailscale-manager` (on Linux, `~/.config/...` and `~/.local/share/...`).
+
+| File | Content | Permissions and handling |
+| --- | --- | --- |
+| `<config dir>/mcp-token` | 64 hex characters (256-bit bearer token) | Created owner-only (`0600`) on Unix; regenerated if missing or shorter than 32 characters. |
+| `<config dir>/settings.json` | App settings: launch at login, start minimised, close to tray, notification toggles, automatic update checks | Owner-only, atomic write. No secrets. |
+| `<config dir>/app-update.json` | The version the user skipped and the version already announced by notification | Owner-only, atomic write. No secrets. |
+| `<config dir>/update-marker.json` | Written just before an update installs (from and to versions), read and deleted on the next start | Short-lived; a failed install leaves nothing behind. |
+| `<data dir>/accounts.json` | Account labels, an `api_enabled` flag per account, and per-account device snapshots (local or via API) | Owner-only; written to a temporary file and renamed so a crash cannot leave a half-written store. Device names and addresses of your own tailnets only; no keys, tokens or passwords. |
+| OS keychain item | The optional API credential per account (service `com.imyourboyroy.tailscale-manager`, user = the account key) | Managed by the OS keychain, never a file. Created only when you enable the live view; removed when you turn it off. |
+| Window state | Window position and size (window-state plugin) | Written by the plugin to the app config directory; format and exact path not inspected in this review. |
+| Login item | OS autostart entry (autostart plugin) | Created only when "launch at login" is enabled: XDG autostart on Linux, LaunchAgent on macOS, registry run key on Windows (expected; untested). |
+| Web view local storage | Theme, last page, sidebar state | Managed by the web view. |
+
+The application never writes to Tailscale's own state. `receive_files` moves Taildrop files into
+the user's Downloads folder on request.
+
+## Security model
+
+Full policy and reporting instructions are in [SECURITY.md](../SECURITY.md). The design rules:
+
+1. **Changes go through the CLI only.** The app shells out to the official client with an
+   argument vector (never a shell string). The daemon's own authorisation (operator, root) applies.
+   The LocalAPI client is read-only by design; mutations stay on the validated CLI path.
+2. **Validate, never escape.** `validate_target` and `validate_charset` restrict every value that
+   becomes a CLI argument to a narrow character set and refuse a leading `-`. Elevated calls
+   additionally require every argument to match `[A-Za-z0-9._:/=,@+-]`; because the macOS and
+   Windows helpers re-parse a string, anything else is refused instead of quoted.
+3. **Fixed elevation.** Package upgrades elevate constant command strings only.
+4. **MCP is local, authenticated and browser-hostile.** Loopback bind; bearer token compared in
+   constant time; `Origin` header present means refuse; `Host` must be a loopback name; no CORS.
+   The in-app tool tester bypasses HTTP entirely and needs no token. The stdio transport has no
+   token because only the launching process can reach it.
+5. **No passwords, minimal secrets.** Sign-in happens in the browser through `tailscale login`.
+   Secrets the app handles: the MCP token (owner-only file) and the optional API credential
+   (OS keychain only). Auth keys are masked in logs.
+6. **API credential handling** (`tsapi.rs`, `credentials.rs`): secrets are sent only in the
+   `Authorization` header or the OAuth token request body, never in a URL; `Debug` output is
+   redacted; error text is fixed and never contains the credential or server text; redirects are
+   not followed; only the fixed base URL `https://api.tailscale.com` is used (plain `http` is
+   refused except for loopback in tests); the web layer never stores or logs the secret.
+7. **Least privilege in the web view.** `core:event:default` only, https-only link opener, and a
+   CSP in `tauri.conf.json` without `unsafe-inline` for styles or scripts.
+8. **Honest data.** Data for inactive accounts is labelled as a snapshot or as read via the API,
+   with its age; the daemon only reports the active account live.

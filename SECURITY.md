@@ -1,0 +1,172 @@
+# Security Policy
+
+Tailscale Manager is an unofficial desktop GUI and local MCP server for Tailscale. It can change
+the configuration of your VPN, so security reports are taken seriously.
+
+## Reporting a vulnerability
+
+Please report vulnerabilities **privately**. Do not open a public issue, pull request or discussion
+for a suspected vulnerability.
+
+1. Go to the repository's **Security** tab: <https://github.com/imyourboyroy/tailscale-manager/security>.
+2. Choose **Report a vulnerability** (GitHub private vulnerability reporting / security advisories).
+3. Include the app version, operating system, how you installed it, the steps to reproduce, the
+   impact you expect, and any proof of concept. Remove real tailnet names, device names, IP
+   addresses, auth keys, API tokens and MCP tokens from anything you attach.
+
+If private reporting is unavailable for any reason, open a public issue that says only that you
+need a private channel for a security report, with no technical details, and the maintainer will
+arrange one.
+
+What to expect (best effort; this is a single-maintainer project):
+
+- Acknowledgement within 7 days.
+- An initial assessment within 14 days.
+- A fix or a documented mitigation, and a coordinated disclosure through a GitHub security
+  advisory, once a fix is released. Reporters are credited unless they ask not to be.
+
+## Supported versions
+
+| Version | Supported |
+| --- | --- |
+| 1.x (latest release) | Yes |
+| Anything older, or unreleased commits | No |
+
+Only the latest 1.x release receives security fixes. The project has no released version yet
+(see [CHANGELOG.md](CHANGELOG.md)); until the first release, the `main` branch is the supported
+target.
+
+## Scope and threat model
+
+Tailscale Manager runs as your normal desktop user. It does not replace or modify the Tailscale
+daemon; it calls the official `tailscale` command-line client and reads its output. Details of the
+design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
+
+### What the application is designed to protect against
+
+- **Other websites and browser tabs** talking to the local MCP server. The server listens on
+  `127.0.0.1:46382` only, refuses any request that carries an `Origin` header, refuses any `Host`
+  header that is not a loopback name (`127.0.0.1`, `localhost`, `[::1]`; this blocks DNS
+  rebinding), and sends no CORS headers.
+- **Unauthenticated local callers and other local users** of the MCP server. `/mcp`, `/api/status`
+  and `/api/peers` require `Authorization: Bearer <token>`. The token is 256 random bits
+  (from the operating system's random source) and is compared in constant time. It is stored in a file that
+  is created owner-only (mode `0600` on Linux and macOS) in the application's config directory.
+  Failed attempts are logged.
+- **Command injection through the Tailscale CLI wrapper.** Every value that becomes a CLI argument
+  (peer, exit node, routes, hostname, account, operator, auth key) is validated against a narrow
+  character set and may not start with `-`, so user, UI or agent input cannot become a CLI option.
+  Child processes are started with an argument vector, not through a shell.
+- **Injection through privilege elevation.** Elevated commands go through `pkexec` (Linux),
+  `osascript ... with administrator privileges` (macOS) or PowerShell `Start-Process -Verb RunAs`
+  (Windows, UAC). Arguments are checked against an allow-list (`A-Z a-z 0-9 . _ : / = , @ + -`) and
+  refused, never escaped, when they contain anything else. The package updater elevates fixed,
+  constant command strings only.
+- **Leakage or misuse of API credentials.** The optional "live view" of other accounts uses a
+  read-only Tailscale API access token or OAuth client that you create yourself. It is stored
+  only in the operating system keychain (macOS Keychain, Windows Credential Manager, Linux Secret
+  Service), under the service name `com.imyourboyroy.tailscale-manager`; `accounts.json` records
+  only an on/off flag. The secret is sent only to `https://api.tailscale.com`, in an
+  `Authorization` header or the OAuth token request body, never in a URL. Redirects are not
+  followed, plain `http` is refused (except loopback in tests), `Debug` output of credential types
+  is redacted, and error text is fixed and never includes the credential or server-supplied text.
+  The web layer passes the secret to Rust once and never stores or logs it. The app only needs the
+  `devices:core:read` scope and only lists devices. If no keychain provider is available the
+  feature is unavailable; the secret is never written to a file instead.
+- **Secret leakage in logs.** `--auth-key` values are masked in the in-app debug log. The log is
+  an in-memory ring buffer; it is not written to disk by the application.
+- **Account passwords.** The application never asks for, receives, or stores a Tailscale or
+  identity-provider password. Sign-in is performed by `tailscale login` / `tailscale up` in your
+  browser.
+- **Over-privileged web view.** The window has only the `core:event:default` capability; app
+  commands are defined in Rust. Links open through a command that accepts `https://` URLs only.
+  A content security policy is set in `src-tauri/tauri.conf.json` (no `unsafe-inline` for styles or scripts).
+
+### Other entry points
+
+- **MCP over stdio** (`tailscale-manager --mcp-stdio`) has no token: it is reachable only by the
+  process that launched it and offers the same tools as the HTTP endpoint. Only configure it in
+  clients you trust to run the binary.
+- **Daemon LocalAPI socket.** On Linux the app reads status, preferences and profiles directly
+  from `tailscaled`'s Unix socket (`TS_SOCKET`, `/var/run/tailscale/tailscaled.sock` or
+  `/run/tailscale/tailscaled.sock`) and listens to its change feed. The client is hand-written and
+  strictly read-only (GET requests); it deserialises only typed fields, never puts response bodies
+  into error messages (except a daemon's own short plain-text error), and any failure falls back to
+  the CLI. Access to the socket is governed by the file permissions and the daemon's own
+  authorisation; the app gains no privilege from it. Changes to Tailscale are made only through the
+  validated CLI path.
+- **Outbound network use.** Besides the local daemon and the `tailscale` CLI, the app contacts
+  `https://api.tailscale.com` only if you enable the live view, your package manager only when you
+  press the Tailscale update check or upgrade, and `https://github.com` (the release manifest, and
+  the package when you choose to install) for its own updates, at startup and about twice a day
+  unless you turn that off. It opens no other network listener besides the MCP port.
+- **App updates.** Packages are signed with a minisign key (`TAURI_SIGNING_PRIVATE_KEY`, held only as
+  a repository secret and in the maintainer's backup). The matching public key is compiled into the
+  app; a download that does not verify is never installed. `requireSignedVersion` binds each
+  signature to its version, so a tampered manifest cannot pair a newer version number with an
+  older, genuinely signed build (a downgrade). The manifest itself is fetched over HTTPS from the
+  repository's releases. Installation happens only after the user presses the button, and the web
+  view holds no updater permission. If the signing key is lost, existing installs cannot be updated
+  in place and must be reinstalled; if it leaks, release a new key by shipping a manual installer.
+  Operating-system code signing is a separate protection and is not in place yet.
+
+### Data the application stores
+
+| Data | Location | Notes |
+| --- | --- | --- |
+| MCP bearer token | `<config dir>/com.imyourboyroy.tailscale-manager/mcp-token` | Owner-only file on Linux and macOS. On Windows the file is created without an explicit ACL and inherits the permissions of your profile directory. |
+| App settings (launch at login, close to tray, notification toggles) | `<config dir>/com.imyourboyroy.tailscale-manager/settings.json` | Owner-only, written atomically. No secrets. |
+| Account labels, live-view on/off flag, and per-account device snapshots (local or read through the API) | `<data dir>/com.imyourboyroy.tailscale-manager/accounts.json` | Owner-only, written atomically. Holds device names and addresses of your own tailnets. Never keys, tokens or passwords. |
+| Theme, last page, sidebar state | Web view local storage | Not sensitive. |
+| Optional Tailscale API credential (live view) | Operating system keychain / Secret Service | Never a file. Removed from the keychain when you turn the live view off. Removing an account from the app also deletes its keychain item and its stored data in `accounts.json`. A Secret Service provider must be running on Linux; macOS may show a keychain access prompt (untested). |
+
+### Known limitations (accepted or under review)
+
+- **Same-user malware is out of scope.** Any process running as you can read the token file, call
+  the `tailscale` CLI directly, or drive the app. The token protects against other users and
+  against web pages, not against code already running as you.
+- **Port squatting.** If another local process binds `127.0.0.1:46382` before the app does, the
+  MCP server cannot start (this is logged), and an MCP client configured with the real token
+  would send that token to the squatter. Treat an unexpected "failed to bind" log line as a
+  warning, and rotate the token (delete the `mcp-token` file while the app is closed).
+- **The token is a long-lived credential.** There is no automatic rotation. Anyone holding it can
+  use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`).
+- **Unauthenticated liveness endpoint.** `GET /` returns the product name and version only.
+- **Unsigned builds.** Release artifacts are currently unsigned (see the README). Verify that you
+  downloaded them from this repository's Releases page.
+- **Platform coverage.** The security controls are implemented for Linux, macOS and Windows, but
+  only Linux has been exercised on real hardware so far (see
+  [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)). The macOS and Windows elevation paths, the
+  Windows token-file permissions, and the keychain integration on every platform are untested.
+- **Credential scope is your responsibility.** The app cannot stop you pasting a token with broader
+  scope than needed. Create a read-only credential (an OAuth client limited to `devices:core:read`
+  does not expire; API access tokens expire after at most 90 days), and revoke it in the admin
+  console if you stop using the feature or suspect exposure.
+
+### Out of scope
+
+- Vulnerabilities in Tailscale itself (the daemon, the official client, the coordination server,
+  DERP relays). Report those to Tailscale through their own channels.
+- Vulnerabilities in third-party dependencies with no demonstrated impact on this application.
+  Please still tell us about a vulnerable dependency; Dependabot tracks updates.
+- Attacks that need prior code execution as the same user, or physical access to an unlocked
+  machine.
+- Misconfiguration of your tailnet policy, ACLs or exit nodes.
+- Denial of service against the local MCP server by a local user, social engineering, and
+  findings from automated scanners without a working exploit.
+- Issues in forks or modified builds.
+
+## Safe harbour
+
+Good-faith security research is welcome. If you follow this policy, the maintainer will not
+pursue or support legal action against you for your research on this project. Good faith means:
+
+- Test only on your own machines, tailnets and accounts. Do not access, modify or retain data
+  that belongs to others, and do not degrade service for other people.
+- Report promptly and privately, give a reasonable time to fix the issue before any public
+  disclosure, and do not exploit an issue beyond what is needed to demonstrate it.
+- Do not use social engineering, physical attacks, or attacks on infrastructure that is not part
+  of this repository (including Tailscale's services and GitHub).
+
+This is a statement of intent by an individual maintainer; it cannot bind third parties such as
+Tailscale Inc. or GitHub, and it does not authorize testing of their systems.

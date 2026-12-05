@@ -1,0 +1,523 @@
+// ./src-tauri/src/commands.rs
+/*
+ * Every IPC command exposed to the web layer, in one place. Commands are thin: validation and logic
+ * live in the domain modules (tailscale, accounts, insights, diagnostics, settings, monitor), and the
+ * shared operations used by both the UI and the tray are plain async functions at the top.
+ */
+
+use crate::AppState;
+use crate::app_update::{AppUpdateState, AppUpdates};
+use crate::accounts::{AccountStore, AccountView, Snapshot, account_key};
+use crate::debug_logger::{LogEntry, LogLevel};
+use crate::diagnostics::{self, Diagnostics};
+use crate::events::Notice;
+use crate::insights::StatusBundle;
+use crate::mcp_server::{self, JsonRpcRequest, MCP_PORT, McpState};
+use crate::monitor::{self, Monitor};
+use crate::settings::{AppSettings, SettingsStore};
+use crate::tailscale::{
+    DerpRegion, NetcheckResult, PingResult, TailscaleCli, TailscalePrefs, TailscaleSetOptions, TailscaleUpOptions,
+};
+use crate::credentials::{CredentialStore, KeyringStore};
+use crate::tsapi::{Credential, TsApi, to_snapshot_peers};
+use crate::tailscale_update::{UpdateCheckResult, UpdaterManager};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use tauri::{AppHandle, Manager, State};
+use tauri_plugin_autostart::ManagerExt as _;
+
+type Res<T> = Result<T, String>;
+
+// ---------------------------------------------------------------------------
+// Shared operations (UI commands and the tray both call these)
+// ---------------------------------------------------------------------------
+
+fn poke(app: &AppHandle) {
+    app.state::<Monitor>().wake();
+}
+
+/// Connects when off, disconnects when on.
+pub(crate) async fn toggle_connection(app: &AppHandle) -> Res<()> {
+    let state = app.state::<AppState>();
+    let running = matches!(app.state::<Monitor>().latest(), Some(Ok(b)) if b.status.backend_state == "Running");
+    if running {
+        TailscaleCli::down(Some(app), &state.logger).await?;
+    } else {
+        TailscaleCli::up(TailscaleUpOptions::default(), Some(app), &state.logger).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn stop_exit_node(app: &AppHandle) -> Res<()> {
+    let state = app.state::<AppState>();
+    TailscaleCli::set_exit_node("", Some(app), &state.logger).await.map(|_| ())
+}
+
+/// Saves the outgoing account's devices, then switches. `id` is a profile id, tailnet or login name.
+pub(crate) async fn switch_account_op(app: &AppHandle, id: &str) -> Res<String> {
+    let state = app.state::<AppState>();
+    let accounts = app.state::<AccountStore>();
+    if let Ok(st) = TailscaleCli::get_status(Some(app), &state.logger).await
+        && let Err(e) = accounts.maybe_snapshot(&st, true)
+    {
+        state.logger.log(Some(app), LogLevel::Warn, "Accounts", &format!("Could not save account snapshot: {}", e), None);
+    }
+    TailscaleCli::switch_profile(id, Some(app), &state.logger).await
+}
+
+// ---------------------------------------------------------------------------
+// Status
+// ---------------------------------------------------------------------------
+
+/// The latest status from the shared monitor (fetching once if nothing is cached yet).
+#[tauri::command]
+pub async fn get_status_bundle(app: AppHandle, state: State<'_, AppState>, monitor: State<'_, Monitor>) -> Res<StatusBundle> {
+    match monitor.latest() {
+        Some(r) => r,
+        None => monitor.refresh(&app, &state.logger).await,
+    }
+}
+
+/// Forces a fresh read now (after a user action) and returns it.
+#[tauri::command]
+pub async fn refresh_status(app: AppHandle, state: State<'_, AppState>, monitor: State<'_, Monitor>) -> Res<StatusBundle> {
+    monitor.refresh(&app, &state.logger).await
+}
+
+#[tauri::command]
+pub async fn get_prefs(app: AppHandle, state: State<'_, AppState>) -> Res<TailscalePrefs> {
+    // Direct daemon read where available (Linux), otherwise the CLI.
+    if let Ok(p) = crate::localapi::prefs().await {
+        return Ok(p);
+    }
+    TailscaleCli::get_prefs(Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn get_netcheck(app: AppHandle, state: State<'_, AppState>) -> Res<NetcheckResult> {
+    TailscaleCli::get_netcheck(Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn get_derp_regions(app: AppHandle, state: State<'_, AppState>) -> Res<Vec<DerpRegion>> {
+    TailscaleCli::get_derp_regions(Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn run_diagnostics(app: AppHandle, state: State<'_, AppState>, mcp: State<'_, McpState>, api: State<'_, ApiState>) -> Res<Diagnostics> {
+    // The keychain can block on D-Bus or an unlock prompt: probe it off the async threads.
+    let creds = api.creds.clone();
+    let keychain_error = tokio::task::spawn_blocking(move || creds.get("diagnostics-probe").err().map(String::from))
+        .await
+        .unwrap_or_else(|e| Some(e.to_string()));
+    Ok(diagnostics::run(Some(&app), &state.logger, mcp.listen_status(), keychain_error).await)
+}
+
+// ---------------------------------------------------------------------------
+// Connection, preferences, exit nodes
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn tailscale_up(opts: TailscaleUpOptions, app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    let r = TailscaleCli::up(opts, Some(&app), &state.logger).await;
+    poke(&app);
+    r
+}
+
+#[tauri::command]
+pub async fn tailscale_down(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    let r = TailscaleCli::down(Some(&app), &state.logger).await;
+    poke(&app);
+    r
+}
+
+/// Connects when off, disconnects when on (the same action as the tray item).
+#[tauri::command]
+pub async fn toggle_connection_cmd(app: AppHandle) -> Res<()> {
+    let r = toggle_connection(&app).await;
+    poke(&app);
+    r
+}
+
+#[tauri::command]
+pub async fn tailscale_set(opts: TailscaleSetOptions, app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    let r = TailscaleCli::set(opts, Some(&app), &state.logger).await;
+    poke(&app);
+    r
+}
+
+#[tauri::command]
+pub async fn suggest_exit_node(app: AppHandle, state: State<'_, AppState>) -> Res<Option<String>> {
+    TailscaleCli::suggest_exit_node(Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn tailscale_logout(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    let r = TailscaleCli::logout(Some(&app), &state.logger).await;
+    poke(&app);
+    r
+}
+
+#[tauri::command]
+pub async fn grant_operator(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    TailscaleCli::grant_operator(Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn get_lock_status(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    TailscaleCli::lock_status(Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn get_serve_status(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    TailscaleCli::serve_status(Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn get_funnel_status(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    TailscaleCli::funnel_status(Some(&app), &state.logger).await
+}
+
+// ---------------------------------------------------------------------------
+// Devices and files
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn send_file(target: String, file_path: String, app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    TailscaleCli::send_file(&target, &file_path, Some(&app), &state.logger).await
+}
+
+/// Moves files waiting in the Taildrop inbox into the user's Downloads folder; returns their names.
+#[tauri::command]
+pub async fn receive_files(app: AppHandle, state: State<'_, AppState>) -> Res<Vec<String>> {
+    let dir = app.path().download_dir().map_err(|e| format!("No Downloads folder: {}", e))?;
+    let list = |d: &std::path::Path| -> HashSet<String> {
+        std::fs::read_dir(d)
+            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default()
+    };
+    let before = list(&dir);
+    TailscaleCli::receive_files(&dir.to_string_lossy(), Some(&app), &state.logger).await?;
+    let mut received: Vec<String> = list(&dir).difference(&before).cloned().collect();
+    received.sort();
+    Ok(received)
+}
+
+#[tauri::command]
+pub async fn ping_peer(target: String, app: AppHandle, state: State<'_, AppState>) -> Res<PingResult> {
+    TailscaleCli::ping_peer(&target, Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn forget_peer(target: String, app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    let r = TailscaleCli::forget_peer(&target, Some(&app), &state.logger).await;
+    poke(&app);
+    r
+}
+
+// ---------------------------------------------------------------------------
+// Accounts
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn generate_auth_url(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    let (url, child) = TailscaleCli::generate_auth_url(Some(&app), &state.logger).await?;
+    *state.login_child.lock().await = child;
+    Ok(url)
+}
+
+/// Lists accounts signed in on this device, merged with local labels and snapshot summaries.
+#[tauri::command]
+pub async fn list_accounts(app: AppHandle, state: State<'_, AppState>, accounts: State<'_, AccountStore>) -> Res<Vec<AccountView>> {
+    let profiles = TailscaleCli::list_profiles(Some(&app), &state.logger).await?;
+    Ok(accounts.views(&profiles))
+}
+
+#[tauri::command]
+pub fn get_account_snapshots(accounts: State<'_, AccountStore>) -> HashMap<String, Snapshot> {
+    accounts.snapshots()
+}
+
+#[tauri::command]
+pub async fn switch_account(id: String, app: AppHandle) -> Res<String> {
+    let r = switch_account_op(&app, &id).await;
+    poke(&app);
+    r
+}
+
+/// Starts a browser sign-in for an additional account, keeping the current one signed in.
+#[tauri::command]
+pub async fn add_account(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    let (url, child) = TailscaleCli::add_account(Some(&app), &state.logger).await?;
+    *state.login_child.lock().await = child;
+    Ok(url)
+}
+
+#[tauri::command]
+pub async fn cancel_login(state: State<'_, AppState>) -> Res<()> {
+    state.login_child.lock().await.take();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn remove_account(id: String, app: AppHandle, state: State<'_, AppState>, accounts: State<'_, AccountStore>, api: State<'_, ApiState>) -> Res<String> {
+    let key = TailscaleCli::list_profiles(Some(&app), &state.logger)
+        .await
+        .ok()
+        .and_then(|ps| ps.into_iter().find(|p| p.id == id))
+        .map(|p| account_key(&p.tailnet, &p.account));
+    let out = TailscaleCli::remove_profile(&id, Some(&app), &state.logger).await?;
+    if let Some(k) = key {
+        // Forget the API credential too: a removed account must not leave a secret behind in the keychain.
+        let (creds, ck) = (api.creds.clone(), k.clone());
+        let deleted = tokio::task::spawn_blocking(move || creds.delete(&ck)).await;
+        if let Ok(Err(e)) = deleted {
+            state.logger.log(Some(&app), LogLevel::Warn, "Accounts", &format!("Could not delete the stored API credential: {}", String::from(e)), None);
+        }
+        if let Err(e) = accounts.forget(&k) {
+            state.logger.log(Some(&app), LogLevel::Warn, "Accounts", &format!("Could not clear stored account data: {}", e), None);
+        }
+    }
+    poke(&app);
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Live view of other accounts via the Tailscale API (credentials live in the OS keychain only)
+// ---------------------------------------------------------------------------
+
+/// Managed state for the control-plane API client and the credential store.
+pub struct ApiState {
+    pub api: Result<TsApi, String>,
+    pub creds: Arc<dyn CredentialStore>,
+}
+
+impl ApiState {
+    pub fn new() -> Self {
+        Self { api: TsApi::new(), creds: Arc::new(KeyringStore::new()) }
+    }
+
+    fn client(&self) -> Res<TsApi> {
+        self.api.clone()
+    }
+}
+
+/// What the UI sends when saving a credential. The secret is never stored by the web layer or logged.
+#[derive(Deserialize)]
+pub struct ApiCredentialInput {
+    /// "api_key" or "oauth"
+    kind: String,
+    /// The API access token, or the OAuth client secret.
+    secret: String,
+    /// OAuth client id (kind = "oauth").
+    client_id: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct ApiCheckView {
+    device_count: usize,
+    online_count: usize,
+}
+
+#[derive(Serialize)]
+pub struct LiveRefresh {
+    key: String,
+    ok: bool,
+    error: Option<String>,
+    devices: usize,
+}
+
+/// Validates a credential against the API, stores it in the keychain and flags the account as live-capable.
+#[tauri::command]
+pub async fn set_account_api(key: String, input: ApiCredentialInput, api: State<'_, ApiState>, accounts: State<'_, AccountStore>) -> Res<ApiCheckView> {
+    let client = api.client()?;
+    let cred = match input.kind.as_str() {
+        "api_key" => Credential::api_key(&input.secret)?,
+        "oauth" => Credential::oauth_client(input.client_id.as_deref().unwrap_or(""), &input.secret)?,
+        _ => return Err("Unknown credential type".to_string()),
+    };
+    let check = client.validate(&cred).await?;
+    let (creds, k) = (api.creds.clone(), key.clone());
+    tokio::task::spawn_blocking(move || creds.set(&k, &cred))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(String::from)?;
+    accounts.set_api_enabled(&key, true)?;
+    Ok(ApiCheckView { device_count: check.device_count, online_count: check.online_count })
+}
+
+#[tauri::command]
+pub async fn remove_account_api(key: String, api: State<'_, ApiState>, accounts: State<'_, AccountStore>) -> Res<()> {
+    let (creds, k) = (api.creds.clone(), key.clone());
+    tokio::task::spawn_blocking(move || creds.delete(&k))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(String::from)?;
+    if let Ok(client) = api.client() {
+        client.clear_token_cache().await;
+    }
+    accounts.set_api_enabled(&key, false)
+}
+
+/// Re-reads, through the API, the device list of every non-connected account that has a credential.
+#[tauri::command]
+pub async fn refresh_live_accounts(app: AppHandle, state: State<'_, AppState>, api: State<'_, ApiState>, accounts: State<'_, AccountStore>) -> Res<Vec<LiveRefresh>> {
+    let client = api.client()?;
+    let profiles = TailscaleCli::list_profiles(Some(&app), &state.logger).await?;
+    let mut out = Vec::new();
+    for v in accounts.views(&profiles).into_iter().filter(|v| v.api_enabled && !v.selected) {
+        let (creds, k) = (api.creds.clone(), v.key.clone());
+        let stored = tokio::task::spawn_blocking(move || creds.get(&k)).await.map_err(|e| e.to_string())?;
+        let result: Res<usize> = match stored {
+            Ok(Some(cred)) => match client.list_devices(&cred, "-").await {
+                Ok(devices) => {
+                    let n = devices.len();
+                    accounts.save_api_snapshot(&v.key, &v.tailnet, &v.account, to_snapshot_peers(&devices)).map(|_| n)
+                }
+                Err(e) => Err(e),
+            },
+            Ok(None) => Err("No credential is stored for this account any more.".to_string()),
+            Err(e) => Err(String::from(e)),
+        };
+        out.push(match result {
+            Ok(n) => LiveRefresh { key: v.key, ok: true, error: None, devices: n },
+            Err(e) => LiveRefresh { key: v.key, ok: false, error: Some(e), devices: 0 },
+        });
+    }
+    Ok(out)
+}
+
+#[tauri::command]
+pub fn set_account_label(key: String, label: String, accounts: State<'_, AccountStore>) -> Res<()> {
+    accounts.set_label(&key, &label)
+}
+
+// ---------------------------------------------------------------------------
+// App settings and notifications
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct AppSettingsView {
+    pub settings: AppSettings,
+    /// Whether the OS login item actually exists (can differ from the saved preference).
+    pub autostart_enabled: bool,
+}
+
+#[tauri::command]
+pub fn get_app_settings(app: AppHandle, store: State<'_, SettingsStore>) -> AppSettingsView {
+    AppSettingsView { settings: store.get(), autostart_enabled: app.autolaunch().is_enabled().unwrap_or(false) }
+}
+
+#[tauri::command]
+pub fn set_app_settings(settings: AppSettings, app: AppHandle, store: State<'_, SettingsStore>) -> Res<AppSettingsView> {
+    let launcher = app.autolaunch();
+    let enabled = launcher.is_enabled().unwrap_or(false);
+    if settings.launch_at_login && !enabled {
+        launcher.enable().map_err(|e| format!("Could not enable launch at login: {}", e))?;
+    } else if !settings.launch_at_login && enabled {
+        launcher.disable().map_err(|e| format!("Could not disable launch at login: {}", e))?;
+    }
+    store.set(settings)?;
+    Ok(get_app_settings(app, store))
+}
+
+#[tauri::command]
+pub fn test_notification(app: AppHandle, state: State<'_, AppState>) {
+    monitor::deliver(&app, &state.logger, &Notice { title: "Tailscale Manager".into(), body: "Notifications are working.".into() });
+}
+
+// ---------------------------------------------------------------------------
+// Updates, links, logs
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn check_update(app: AppHandle, state: State<'_, AppState>) -> Res<UpdateCheckResult> {
+    UpdaterManager::check_update(Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn upgrade_tailscale(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    UpdaterManager::upgrade_tailscale(Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub fn get_app_update(updates: State<'_, AppUpdates>) -> AppUpdateState {
+    updates.state()
+}
+
+/// `manual` is the user pressing "Check now"; automatic checks use the background loop.
+#[tauri::command]
+pub async fn check_app_update(app: AppHandle, state: State<'_, AppState>, updates: State<'_, AppUpdates>) -> Res<AppUpdateState> {
+    Ok(updates.check(&app, &state.logger, true).await)
+}
+
+#[tauri::command]
+pub async fn download_app_update(app: AppHandle, state: State<'_, AppState>, updates: State<'_, AppUpdates>) -> Res<AppUpdateState> {
+    updates.download(&app, &state.logger).await
+}
+
+/// Installs the downloaded update and restarts into it; the call only returns when that failed.
+#[tauri::command]
+pub async fn install_app_update(app: AppHandle, state: State<'_, AppState>, updates: State<'_, AppUpdates>) -> Res<()> {
+    updates.install_and_restart(&app, &state.logger).await
+}
+
+#[tauri::command]
+pub fn skip_app_update(version: String, app: AppHandle, updates: State<'_, AppUpdates>) -> AppUpdateState {
+    updates.skip(&app, &version)
+}
+
+#[tauri::command]
+pub fn dismiss_app_update_notice(app: AppHandle, updates: State<'_, AppUpdates>) -> AppUpdateState {
+    updates.dismiss_just_updated(&app)
+}
+
+/// Opens an https URL in the system browser (window.open does nothing inside a Tauri webview).
+#[tauri::command]
+pub fn open_url(url: String) -> Res<()> {
+    TailscaleCli::open_browser(&url)
+}
+
+#[tauri::command]
+pub fn get_debug_logs(state: State<'_, AppState>) -> Vec<LogEntry> {
+    state.logger.get_logs()
+}
+
+#[tauri::command]
+pub fn clear_debug_logs(state: State<'_, AppState>) {
+    state.logger.clear_logs();
+}
+
+// ---------------------------------------------------------------------------
+// MCP
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+pub struct McpInfo {
+    endpoint: String,
+    port: u16,
+    token: String,
+    listening: bool,
+    error: Option<String>,
+}
+
+#[tauri::command]
+pub fn get_mcp_info(mcp: State<'_, McpState>) -> McpInfo {
+    let l = mcp.listen_status();
+    McpInfo {
+        endpoint: format!("http://127.0.0.1:{}/mcp", MCP_PORT),
+        port: MCP_PORT,
+        token: mcp.token().to_string(),
+        listening: l.listening,
+        error: l.error,
+    }
+}
+
+/// Runs a JSON-RPC request in-process for the built-in tool tester (no HTTP, no token needed).
+#[tauri::command]
+pub async fn mcp_local_call(method: String, params: Option<serde_json::Value>, mcp: State<'_, McpState>) -> Res<serde_json::Value> {
+    let req = JsonRpcRequest { jsonrpc: Some("2.0".to_string()), id: Some(serde_json::json!(1)), method, params };
+    let resp = mcp_server::dispatch(&mcp, req).await.ok_or_else(|| "No response".to_string())?;
+    serde_json::to_value(resp).map_err(|e| e.to_string())
+}

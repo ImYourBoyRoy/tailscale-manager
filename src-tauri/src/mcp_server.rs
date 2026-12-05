@@ -1,0 +1,708 @@
+// ./src-tauri/src/mcp_server.rs
+/*
+ * Embedded MCP (Model Context Protocol) & HTTP API Server
+ * Runs a local server on 127.0.0.1:46382 allowing AI models and external agents to query status and manage Tailscale.
+ *
+ * Security model (the endpoint can reconfigure the machine's VPN, so it is locked down):
+ *  - Bound to loopback only.
+ *  - Every request must carry `Authorization: Bearer <token>`; the token is random, persisted with 0600
+ *    permissions in the app config directory, and shown inside the app.
+ *  - Requests with an `Origin` header are rejected (browsers always send one cross-origin), and the
+ *    `Host` header must be a loopback name:port (blocks DNS rebinding). No CORS headers are emitted.
+ */
+
+use crate::debug_logger::{DebugLogger, LogLevel};
+use crate::tailscale::{TailscaleCli, TailscaleUpOptions};
+use axum::{
+    Json, Router,
+    extract::{Request, State},
+    http::{StatusCode, header},
+    middleware::{self, Next},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+pub const MCP_PORT: u16 = 46382;
+const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+const PROTOCOL_VERSION: &str = "2025-06-18";
+
+/// Tools that never change Tailscale state.
+const READ_TOOLS: [&str; 5] = ["get_status", "list_peers", "run_netcheck", "get_logs", "list_accounts"];
+/// Tools that change Tailscale state (any holder of the bearer token may call them).
+const WRITE_TOOLS: [&str; 4] = ["connect", "disconnect", "set_exit_node", "switch_account"];
+
+/// Whether the HTTP listener is up; a taken port must be visible to the user, not just in a log.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct ListenStatus {
+    pub listening: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct McpState {
+    pub logger: DebugLogger,
+    token: Arc<String>,
+    listen: Arc<parking_lot::Mutex<ListenStatus>>,
+}
+
+impl McpState {
+    pub fn new(logger: DebugLogger, config_dir: Option<PathBuf>) -> Self {
+        let token = load_or_create_token(config_dir.as_ref(), &logger);
+        Self {
+            logger,
+            token: Arc::new(token),
+            listen: Arc::new(parking_lot::Mutex::new(ListenStatus::default())),
+        }
+    }
+
+    pub fn listen_status(&self) -> ListenStatus {
+        self.listen.lock().clone()
+    }
+
+    fn set_listen(&self, listening: bool, error: Option<String>) {
+        *self.listen.lock() = ListenStatus { listening, error };
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub struct JsonRpcRequest {
+    #[allow(dead_code)]
+    pub jsonrpc: Option<String>,
+    pub id: Option<Value>,
+    pub method: String,
+    pub params: Option<Value>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct JsonRpcResponse {
+    pub jsonrpc: String,
+    pub id: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<Value>,
+}
+
+pub struct McpServer;
+
+fn build_router(state: McpState) -> Router {
+    let protected = Router::new()
+        .route("/mcp", get(handle_root).post(handle_jsonrpc))
+        .route("/api/status", get(handle_api_status))
+        .route("/api/peers", get(handle_api_peers))
+        .route_layer(middleware::from_fn_with_state(state.clone(), guard));
+
+    Router::new()
+        .route("/", get(handle_root_public))
+        .merge(protected)
+        .with_state(state)
+}
+
+impl McpServer {
+    pub fn start(state: McpState, port: u16) {
+        tauri::async_runtime::spawn(async move {
+            let app = build_router(state.clone());
+
+            let addr = SocketAddr::from(([127, 0, 0, 1], port));
+            state.logger.log(
+                None,
+                LogLevel::Info,
+                "MCPServer",
+                &format!("Starting embedded MCP HTTP & API server on http://{}", addr),
+                None,
+            );
+
+            match tokio::net::TcpListener::bind(addr).await {
+                Ok(listener) => {
+                    state.set_listen(true, None);
+                    if let Err(e) = axum::serve(listener, app).await {
+                        state.set_listen(false, Some(format!("MCP server stopped: {}", e)));
+                        state.logger.log(
+                            None,
+                            LogLevel::Error,
+                            "MCPServer",
+                            &format!("MCP Server runtime error: {}", e),
+                            None,
+                        );
+                    }
+                }
+                Err(e) => {
+                    state.set_listen(
+                        false,
+                        Some(format!("Port {} is unavailable ({}). Is another copy of the app running?", port, e)),
+                    );
+                    state.logger.log(
+                        None,
+                        LogLevel::Error,
+                        "MCPServer",
+                        &format!("Failed to bind MCP server to port {}: {}", port, e),
+                        None,
+                    );
+                }
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Authentication / request hygiene
+// ---------------------------------------------------------------------------
+
+fn load_or_create_token(config_dir: Option<&PathBuf>, logger: &DebugLogger) -> String {
+    let path = config_dir.map(|d| d.join("mcp-token"));
+
+    if let Some(p) = &path
+        && let Ok(existing) = std::fs::read_to_string(p) {
+            let existing = existing.trim().to_string();
+            if existing.len() >= 32 {
+                // A token file created by an older build or by hand may be too open: tighten it.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o600));
+                }
+                return existing;
+            }
+        }
+
+    let mut bytes = [0u8; 32];
+    if getrandom::fill(&mut bytes).is_err() {
+        // Extremely unlikely. std's RandomState is itself seeded from OS entropy, so derive bytes from it.
+        logger.log(
+            None,
+            LogLevel::Warn,
+            "MCPServer",
+            "getrandom failed; deriving the MCP token from std RandomState instead",
+            None,
+        );
+        use std::hash::{BuildHasher, Hasher};
+        for chunk in bytes.chunks_mut(8) {
+            let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+            h.write_usize(std::process::id() as usize);
+            chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
+        }
+    }
+    let token: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+
+    if let Some(p) = &path {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Err(e) = write_private_file(p, &token) {
+            logger.log(
+                None,
+                LogLevel::Warn,
+                "MCPServer",
+                &format!("Could not persist MCP token to {}: {}", p.display(), e),
+                None,
+            );
+        }
+    }
+
+    token
+}
+
+/// Creates the file owner-readable only from the start (no window where it is world-readable).
+pub(crate) fn write_private_file(path: &std::path::Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    opts.open(path)?.write_all(contents.as_bytes())
+}
+
+/// Constant-time byte comparison so token checks do not leak length-prefix timing.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b.iter()).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn host_is_loopback(host: &str) -> bool {
+    let host = host.trim().to_ascii_lowercase();
+    // Strip an optional :port. DNS-rebinding defence depends on the hostname, not the port.
+    let name = match host.rsplit_once(':') {
+        Some((n, port)) if !n.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => n,
+        _ => host.as_str(),
+    };
+    matches!(name, "127.0.0.1" | "localhost" | "[::1]")
+}
+
+fn deny(status: StatusCode, msg: &str) -> Response {
+    (status, Json(json!({ "success": false, "error": msg }))).into_response()
+}
+
+async fn guard(State(state): State<McpState>, req: Request, next: Next) -> Response {
+    let headers = req.headers();
+
+    if headers.contains_key(header::ORIGIN) {
+        return deny(
+            StatusCode::FORBIDDEN,
+            "Cross-origin (browser) requests are not allowed",
+        );
+    }
+
+    let host_ok = headers
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+        .map(host_is_loopback)
+        .unwrap_or(false);
+    if !host_ok {
+        return deny(StatusCode::FORBIDDEN, "Invalid Host header");
+    }
+
+    let supplied = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|h| h.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if !constant_time_eq(supplied.as_bytes(), state.token().as_bytes()) {
+        state.logger.log(
+            None,
+            LogLevel::Warn,
+            "MCPServer",
+            "Rejected MCP request with missing or invalid bearer token",
+            None,
+        );
+        return deny(
+            StatusCode::UNAUTHORIZED,
+            "Missing or invalid bearer token (see the AI agents page)",
+        );
+    }
+
+    next.run(req).await
+}
+
+// ---------------------------------------------------------------------------
+// HTTP handlers
+// ---------------------------------------------------------------------------
+
+/// Unauthenticated liveness probe; reveals nothing about the tailnet.
+async fn handle_root_public() -> impl IntoResponse {
+    Json(json!({
+        "name": "Tailscale Manager MCP Server",
+        "version": SERVER_VERSION,
+        "status": "online",
+        "auth": "Authorization: Bearer <token> required for /mcp and /api/*"
+    }))
+}
+
+async fn handle_root() -> impl IntoResponse {
+    Json(json!({
+        "name": "Tailscale Manager MCP Server",
+        "version": SERVER_VERSION,
+        "status": "online",
+        "endpoints": {
+            "mcp_jsonrpc": "/mcp",
+            "api_status": "/api/status",
+            "api_peers": "/api/peers"
+        },
+        "read_tools": READ_TOOLS,
+        "write_tools": WRITE_TOOLS,
+    }))
+}
+
+async fn handle_api_status(State(state): State<McpState>) -> impl IntoResponse {
+    match TailscaleCli::get_status(None, &state.logger).await {
+        Ok(status) => (
+            StatusCode::OK,
+            Json(json!({ "success": true, "status": status })),
+        ),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "success": false, "error": err })),
+        ),
+    }
+}
+
+async fn handle_api_peers(State(state): State<McpState>) -> impl IntoResponse {
+    match TailscaleCli::get_status(None, &state.logger).await {
+        Ok(status) => (
+            StatusCode::OK,
+            Json(json!({ "success": true, "peers": status.peer })),
+        ),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "success": false, "error": err })),
+        ),
+    }
+}
+
+async fn handle_jsonrpc(State(state): State<McpState>, Json(req): Json<JsonRpcRequest>) -> Response {
+    match dispatch(&state, req).await {
+        Some(resp) => Json(resp).into_response(),
+        // Notifications get no JSON-RPC response body.
+        None => StatusCode::ACCEPTED.into_response(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JSON-RPC dispatch (shared by the HTTP endpoint and the in-app tool tester)
+// ---------------------------------------------------------------------------
+
+fn tool_definitions() -> Value {
+    json!([
+        {
+            "name": "get_status",
+            "description": "Get current Tailscale status, local IPs, active tailnet, and account details",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "list_peers",
+            "description": "List all devices in the Tailnet with online status, IPs, OS, and key expiry",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "run_netcheck",
+            "description": "Perform network latency and DERP relay diagnostic check",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "get_logs",
+            "description": "Retrieve recent debug and query logs from the manager",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }
+            }
+        },
+        {
+            "name": "list_accounts",
+            "description": "List the Tailscale accounts signed in on this device (id, tailnet, login, which one is active)",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "connect",
+            "description": "WRITE: bring Tailscale online (tailscale up).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "exit_node": { "type": "string" },
+                    "ssh": { "type": "boolean" }
+                }
+            }
+        },
+        {
+            "name": "disconnect",
+            "description": "WRITE: disconnect Tailscale (tailscale down).",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "switch_account",
+            "description": "WRITE: switch the active Tailscale account (id from list_accounts, or login / tailnet name). Only one account is connected at a time.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "account": { "type": "string" } },
+                "required": ["account"]
+            }
+        },
+        {
+            "name": "set_exit_node",
+            "description": "WRITE: route traffic through an exit node (IP or name); pass an empty string to clear.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "exit_node": { "type": "string" } },
+                "required": ["exit_node"]
+            }
+        }
+    ])
+}
+
+fn text_result(text: String) -> Value {
+    json!({ "content": [{ "type": "text", "text": text }] })
+}
+
+fn pretty<T: Serialize + ?Sized>(v: &T) -> String {
+    serde_json::to_string_pretty(v).unwrap_or_default()
+}
+
+async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, String> {
+    match name {
+        "get_status" => TailscaleCli::get_status(None, &state.logger)
+            .await
+            .map(|st| text_result(pretty(&st))),
+        "list_peers" => TailscaleCli::get_status(None, &state.logger)
+            .await
+            .map(|st| text_result(pretty(&st.peer))),
+        "run_netcheck" => TailscaleCli::get_netcheck(None, &state.logger)
+            .await
+            .map(|nc| text_result(pretty(&nc))),
+        "get_logs" => {
+            let limit = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(100)
+                .clamp(1, 500) as usize;
+            let logs = state.logger.get_logs();
+            let start = logs.len().saturating_sub(limit);
+            Ok(text_result(pretty(&logs[start..])))
+        }
+        "connect" => {
+            let exit_node = args
+                .get("exit_node")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let ssh = args.get("ssh").and_then(|v| v.as_bool());
+            // Plain `tailscale up` plus the requested extras: never force other preferences (e.g. DNS) on the user.
+            let opts = TailscaleUpOptions { exit_node, ssh, ..Default::default() };
+            TailscaleCli::up(opts, None, &state.logger)
+                .await
+                .map(text_result)
+        }
+        "list_accounts" => TailscaleCli::list_profiles(None, &state.logger)
+            .await
+            .map(|p| text_result(pretty(&p))),
+        "switch_account" => {
+            let account = args
+                .get("account")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing required string argument 'account'".to_string())?;
+            TailscaleCli::switch_profile(account, None, &state.logger)
+                .await
+                .map(text_result)
+        }
+        "disconnect" => TailscaleCli::down(None, &state.logger)
+            .await
+            .map(text_result),
+        "set_exit_node" => {
+            let node = args
+                .get("exit_node")
+                .and_then(|v| v.as_str())
+                .ok_or_else(|| "Missing required string argument 'exit_node'".to_string())?;
+            TailscaleCli::set_exit_node(node, None, &state.logger)
+                .await
+                .map(text_result)
+        }
+        _ => Err(format!("Unknown tool name: {}", name)),
+    }
+}
+
+fn ok_response(id: Value, result: Value) -> JsonRpcResponse {
+    JsonRpcResponse {
+        jsonrpc: "2.0".to_string(),
+        id,
+        result: Some(result),
+        error: None,
+    }
+}
+
+fn err_response(id: Value, code: i64, message: String) -> JsonRpcResponse {
+    JsonRpcResponse {
+        jsonrpc: "2.0".to_string(),
+        id,
+        result: None,
+        error: Some(json!({ "code": code, "message": message })),
+    }
+}
+
+/// Handles one JSON-RPC request. Returns `None` for notifications (no `id`, no reply expected).
+pub async fn dispatch(state: &McpState, req: JsonRpcRequest) -> Option<JsonRpcResponse> {
+    let is_notification = req.id.is_none();
+    let id = req.id.clone().unwrap_or(Value::Null);
+
+    if is_notification && req.method.starts_with("notifications/") {
+        return None;
+    }
+
+    let response = match req.method.as_str() {
+        "initialize" => ok_response(
+            id,
+            json!({
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": { "tools": { "listChanged": false } },
+                "serverInfo": { "name": "tailscale-manager", "version": SERVER_VERSION }
+            }),
+        ),
+        "ping" => ok_response(id, json!({})),
+        "tools/list" => ok_response(id, json!({ "tools": tool_definitions() })),
+        "tools/call" => {
+            let params = req.params.clone().unwrap_or(json!({}));
+            let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
+
+            match call_tool(state, tool_name, &arguments).await {
+                Ok(result) => ok_response(id, result),
+                // Per MCP, tool failures are reported inside a successful result with isError.
+                Err(e) => ok_response(
+                    id,
+                    json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
+                ),
+            }
+        }
+        other => err_response(id, -32601, format!("Unsupported JSON-RPC method: {}", other)),
+    };
+
+    Some(response)
+}
+
+/// MCP over stdio (one JSON-RPC message per line), for clients that launch the server as a subprocess
+/// (`tailscale-manager --mcp-stdio`). No token is needed: the parent process owns the pipes. Everything
+/// except protocol JSON must go to stderr, never stdout.
+pub async fn run_stdio<R, W>(state: &McpState, reader: R, mut writer: W) -> std::io::Result<()>
+where
+    R: tokio::io::AsyncBufRead + Unpin,
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let mut lines = reader.lines();
+    while let Some(line) = lines.next_line().await? {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let reply = match serde_json::from_str::<JsonRpcRequest>(&line) {
+            Ok(req) => dispatch(state, req).await,
+            Err(e) => Some(err_response(Value::Null, -32700, format!("Parse error: {}", e))),
+        };
+        if let Some(resp) = reply {
+            let mut out = serde_json::to_vec(&resp).unwrap_or_default();
+            out.push(b'\n');
+            writer.write_all(&out).await?;
+            writer.flush().await?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_header_must_be_loopback() {
+        assert!(host_is_loopback("127.0.0.1:46382"));
+        assert!(host_is_loopback("localhost:46382"));
+        assert!(!host_is_loopback("evil.example.com:46382"));
+        assert!(!host_is_loopback("127.0.0.1.evil.com:46382"));
+        assert!(host_is_loopback("127.0.0.1:9999"));
+        assert!(!host_is_loopback("evil.com:127"));
+        assert!(!host_is_loopback(""));
+    }
+
+    #[test]
+    fn token_comparison_is_exact() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+        assert!(!constant_time_eq(b"", b"x"));
+    }
+
+    #[tokio::test]
+    async fn state_has_a_strong_token() {
+        let state = McpState::new(DebugLogger::new(10), None);
+        assert!(state.token().len() >= 32);
+    }
+
+    #[tokio::test]
+    async fn notifications_get_no_reply_and_initialize_works() {
+        let state = McpState::new(DebugLogger::new(10), None);
+        let note = JsonRpcRequest {
+            jsonrpc: None,
+            id: None,
+            method: "notifications/initialized".into(),
+            params: None,
+        };
+        assert!(dispatch(&state, note).await.is_none());
+        let init = JsonRpcRequest {
+            jsonrpc: None,
+            id: Some(json!(7)),
+            method: "initialize".into(),
+            params: None,
+        };
+        let resp = dispatch(&state, init).await.unwrap();
+        assert_eq!(resp.result.unwrap()["protocolVersion"], PROTOCOL_VERSION);
+    }
+
+    /// Sends a raw HTTP/1.1 request to a real listener running the production router.
+    async fn raw_request(addr: SocketAddr, head: &str, body: &str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+        let req = format!(
+            "{head}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).await.unwrap();
+        let mut out = String::new();
+        stream.read_to_string(&mut out).await.unwrap();
+        out
+    }
+
+    #[tokio::test]
+    async fn http_guard_enforces_token_origin_and_host() {
+        let state = McpState::new(DebugLogger::new(10), None);
+        let token = state.token().to_string();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(axum::serve(listener, build_router(state)).into_future());
+
+        let body = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let post = |extra: &str| {
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Type: application/json{extra}",
+                addr.port()
+            )
+        };
+
+        // No token -> 401
+        let r = raw_request(addr, &post(""), body).await;
+        assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+
+        // Wrong token -> 401
+        let r = raw_request(addr, &post("\r\nAuthorization: Bearer nope"), body).await;
+        assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+
+        // Valid token but browser Origin -> 403
+        let r = raw_request(
+            addr,
+            &post(&format!("\r\nAuthorization: Bearer {token}\r\nOrigin: https://evil.example")),
+            body,
+        )
+        .await;
+        assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+
+        // Valid token but rebinding Host -> 403
+        let head = format!(
+            "POST /mcp HTTP/1.1\r\nHost: evil.example:{}\r\nContent-Type: application/json\r\nAuthorization: Bearer {token}",
+            addr.port()
+        );
+        let r = raw_request(addr, &head, body).await;
+        assert!(r.starts_with("HTTP/1.1 403"), "{r}");
+
+        // Valid token, loopback host, no origin -> 200 with tools, and no CORS headers
+        let r = raw_request(addr, &post(&format!("\r\nAuthorization: Bearer {token}")), body).await;
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+        assert!(r.contains("get_status"), "{r}");
+        assert!(!r.to_ascii_lowercase().contains("access-control-allow"), "{r}");
+    }
+
+    #[tokio::test]
+    async fn stdio_round_trip_handles_requests_notifications_and_garbage() {
+        let state = McpState::new(DebugLogger::new(10), None);
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#, "\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "\n",
+            "\n",
+            "not json\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#, "\n",
+        );
+        let mut out: Vec<u8> = Vec::new();
+        run_stdio(&state, tokio::io::BufReader::new(input.as_bytes()), &mut out).await.unwrap();
+        let lines: Vec<Value> = String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+        assert_eq!(lines.len(), 3, "notification and blank line produce no reply");
+        assert_eq!(lines[0]["result"]["serverInfo"]["name"], "tailscale-manager");
+        assert_eq!(lines[1]["error"]["code"], -32700);
+        assert!(lines[2]["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "get_status"));
+    }
+}

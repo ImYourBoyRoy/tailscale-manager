@@ -1,0 +1,9 @@
+/* ./src/styles/index.css
+ * Single entry point of the design system. Order matters (lowest to highest precedence):
+ * tokens -> base -> layout -> components -> utilities. Add new files here, nowhere else.
+ */
+@import './tokens.css';
+@import './base.css';
+@import './layout.css';
+@import './components.css';
+@import './utilities.css';

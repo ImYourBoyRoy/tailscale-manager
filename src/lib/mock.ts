@@ -1,0 +1,459 @@
+// ./src/lib/mock.ts
+/*
+ * Fictional tailnet used ONLY when the UI runs in a plain browser (npm run dev, no Tauri).
+ * All names, keys and addresses are made up (example.com / RFC 5737-style data).
+ */
+
+import type {
+  AccountSnapshot,
+  AccountView,
+  AppSettings,
+  AppSettingsView,
+  AppUpdateState,
+  Diagnostics,
+  InstallInfo,
+  Insights,
+  PathKind,
+  StatusBundle,
+  UpdatePhase,
+  Warning,
+  DerpRegion,
+  NetcheckResult,
+  PingResult,
+  TailscalePeer,
+  TailscalePrefs,
+  TailscaleStatus
+} from './types';
+
+const SUFFIX = 'tail-example.ts.net';
+const now = Date.now();
+const iso = (msAgo: number) => new Date(now - msAgo).toISOString();
+const inDays = (d: number) => new Date(now + d * 86_400_000).toISOString();
+const NEVER = '0001-01-01T00:00:00Z';
+
+function peer(p: Partial<TailscalePeer> & { HostName: string; OS: string; ip: string }): TailscalePeer {
+  const { ip, ...rest } = p;
+  return {
+    ID: `n${p.HostName}CNTRL`,
+    PublicKey: `nodekey:${p.HostName.padEnd(16, '0')}`,
+    DNSName: `${p.HostName.toLowerCase()}.${SUFFIX}.`,
+    UserID: 1001,
+    TailscaleIPs: [ip, `fd7a:115c:a1e0::${ip.split('.').pop()}`],
+    Online: true,
+    Active: false,
+    RxBytes: 0,
+    TxBytes: 0,
+    LastHandshake: NEVER,
+    KeyExpiry: inDays(160),
+    TaildropTarget: 0,
+    ...rest
+  };
+}
+
+export const mockSelf = peer({
+  HostName: 'workstation',
+  OS: 'linux',
+  ip: '100.64.0.10',
+  CurAddr: '',
+  Relay: 'nyc',
+  Addrs: ['192.0.2.10:41641'],
+  KeyExpiry: inDays(142)
+});
+
+const personalStatus = (): TailscaleStatus => ({
+  Version: '1.96.2-t0000000-g0000000',
+  TUN: true,
+  BackendState: 'Running',
+  HaveNodeKey: true,
+  TailscaleIPs: mockSelf.TailscaleIPs,
+  MagicDNSSuffix: SUFFIX,
+  CertDomains: [`workstation.${SUFFIX}`],
+  Health: [],
+  CurrentTailnet: { Name: 'alex@example.com', MagicDNSSuffix: SUFFIX, MagicDNSEnabled: true },
+  Self: mockSelf,
+  User: {
+    '1001': { ID: 1001, LoginName: 'alex@example.com', DisplayName: 'Alex Morgan' },
+    '1002': { ID: 1002, LoginName: 'sam@example.com', DisplayName: 'Sam Rivera' }
+  },
+  Peer: {
+    a: peer({
+      HostName: 'macbook-pro',
+      OS: 'macOS',
+      ip: '100.64.0.11',
+      CurAddr: '192.0.2.31:41641',
+      Relay: 'nyc',
+      Active: true,
+      RxBytes: 18_204_113_920,
+      TxBytes: 2_201_330_100,
+      LastHandshake: iso(42_000)
+    }),
+    b: peer({
+      HostName: 'nas',
+      OS: 'linux',
+      ip: '100.64.0.20',
+      Tags: ['tag:server'],
+      PrimaryRoutes: ['192.168.1.0/24'],
+      AllowedIPs: ['100.64.0.20/32', '192.168.1.0/24'],
+      CurAddr: '192.0.2.50:41641',
+      Relay: 'nyc',
+      Active: true,
+      ExitNodeOption: true,
+      RxBytes: 412_883_201_024,
+      TxBytes: 98_112_454_656,
+      LastHandshake: iso(9_000)
+    }),
+    c: peer({
+      HostName: 'iphone',
+      OS: 'iOS',
+      ip: '100.64.0.12',
+      Relay: 'chi',
+      RxBytes: 12_400_000,
+      TxBytes: 3_100_000,
+      LastHandshake: iso(180_000),
+      KeyExpiry: inDays(3)
+    }),
+    d: peer({
+      HostName: 'vps-frankfurt',
+      OS: 'linux',
+      ip: '100.64.0.30',
+      Relay: 'fra',
+      ExitNodeOption: true,
+      Tags: ['tag:exit'],
+      Location: { Country: 'Germany', CountryCode: 'DE', City: 'Frankfurt', CityCode: 'FRA' },
+      RxBytes: 58_000_000,
+      TxBytes: 9_400_000,
+      LastHandshake: iso(600_000)
+    }),
+    e: peer({
+      HostName: 'win-laptop',
+      OS: 'windows',
+      ip: '100.64.0.13',
+      UserID: 1002,
+      Online: false,
+      LastSeen: iso(5 * 86_400_000),
+      Expired: false,
+      KeyExpiry: inDays(40)
+    }),
+    f: peer({
+      HostName: 'old-tablet',
+      OS: 'android',
+      ip: '100.64.0.14',
+      Online: false,
+      Expired: true,
+      LastSeen: iso(60 * 86_400_000),
+      KeyExpiry: inDays(-12)
+    })
+  }
+});
+
+const WORK_SUFFIX = 'tail-acme.ts.net';
+const workSelf = peer({ HostName: 'workstation', OS: 'linux', ip: '100.90.0.10', KeyExpiry: inDays(58) });
+const workPeer = (p: Partial<TailscalePeer> & { HostName: string; OS: string; ip: string }) =>
+  peer({ ...p, UserID: 2001, DNSName: `${p.HostName.toLowerCase()}.${WORK_SUFFIX}.` });
+
+/** A second, fictional account so the multi-account UI can be developed in a browser. */
+const workStatus = (): TailscaleStatus => ({
+  Version: '1.96.2-t0000000-g0000000',
+  TUN: true,
+  BackendState: 'Running',
+  HaveNodeKey: true,
+  TailscaleIPs: workSelf.TailscaleIPs,
+  MagicDNSSuffix: WORK_SUFFIX,
+  Health: [],
+  CurrentTailnet: { Name: 'acme-labs.org', MagicDNSSuffix: WORK_SUFFIX, MagicDNSEnabled: true },
+  Self: { ...workSelf, UserID: 2001, DNSName: `workstation.${WORK_SUFFIX}.` },
+  User: { '2001': { ID: 2001, LoginName: 'alex@acme-labs.org', DisplayName: 'Alex Morgan' } },
+  Peer: {
+    a: workPeer({ HostName: 'build-server', OS: 'linux', ip: '100.90.0.20', Tags: ['tag:ci'], CurAddr: '203.0.113.20:41641', Active: true, RxBytes: 9_400_000_000, TxBytes: 1_200_000_000, LastHandshake: iso(20_000) }),
+    b: workPeer({ HostName: 'staging-db', OS: 'linux', ip: '100.90.0.21', Tags: ['tag:server'], PrimaryRoutes: ['10.20.0.0/16'], Relay: 'nyc', LastHandshake: iso(300_000) }),
+    c: workPeer({ HostName: 'sam-laptop', OS: 'windows', ip: '100.90.0.30', Online: false, LastSeen: iso(2 * 86_400_000) })
+  }
+});
+
+interface MockAccountDef {
+  id: string;
+  tailnet: string;
+  account: string;
+  label: string | null;
+  api?: boolean;
+  build: () => TailscaleStatus;
+  /** When this account's devices were last captured while it was active (ms ago). */
+  syncedAgo: number;
+}
+
+let activeId = '5708';
+let accountDefs: MockAccountDef[] = [
+  { id: '5708', tailnet: 'alex@example.com', account: 'alex@example.com', label: 'Personal', build: personalStatus, syncedAgo: 0 },
+  { id: '9001', tailnet: 'acme-labs.org', account: 'alex@acme-labs.org', label: null, build: workStatus, syncedAgo: 3 * 3_600_000 }
+];
+const keyOf = (d: MockAccountDef) => `${d.tailnet}|${d.account}`;
+
+export const mockStatus = (): TailscaleStatus => (accountDefs.find((d) => d.id === activeId) ?? accountDefs[0]).build();
+
+function snapshotOf(def: MockAccountDef): AccountSnapshot {
+  const st = def.build();
+  return {
+    source: def.api && def.id !== activeId ? 'api' : 'local',
+    taken_at: Date.now() - (def.api ? 0 : def.syncedAgo),
+    tailnet: def.tailnet,
+    account: def.account,
+    self_name: st.Self?.HostName ?? '',
+    self_ips: st.Self?.TailscaleIPs ?? [],
+    peers: Object.values(st.Peer ?? {}).map((p) => ({
+      host_name: p.HostName,
+      dns_name: p.DNSName,
+      os: p.OS,
+      tailscale_ips: p.TailscaleIPs ?? [],
+      tags: p.Tags ?? [],
+      primary_routes: p.PrimaryRoutes ?? [],
+      online: p.Online === true,
+      exit_node_option: p.ExitNodeOption === true,
+      expired: p.Expired === true,
+      key_expiry: p.KeyExpiry ?? null,
+      last_seen: p.LastSeen ?? null
+    }))
+  };
+}
+
+export const mockAccounts = (): AccountView[] =>
+  accountDefs.map((d) => {
+    const snap = snapshotOf(d);
+    return {
+      key: keyOf(d),
+      id: d.id,
+      nickname: d.tailnet,
+      tailnet: d.tailnet,
+      account: d.account,
+      selected: d.id === activeId,
+      label: d.label,
+      synced_at: snap.taken_at,
+      device_count: snap.peers.length,
+      online_count: snap.peers.filter((p) => p.online).length,
+      api_enabled: d.api === true,
+      snapshot_source: snap.source
+    };
+  });
+
+export const mockSnapshots = (): Record<string, AccountSnapshot> =>
+  Object.fromEntries(accountDefs.map((d) => [keyOf(d), snapshotOf(d)]));
+
+export const mockSetApi = (key: string, on: boolean) => {
+  const d = accountDefs.find((x) => keyOf(x) === key);
+  if (d) d.api = on;
+  const st = (d ?? accountDefs[0]).build();
+  const peers = Object.values(st.Peer ?? {});
+  return { device_count: peers.length, online_count: peers.filter((p) => p.Online).length };
+};
+export const mockSwitch = (id: string) => {
+  const target = accountDefs.find((d) => d.id === id);
+  if (!target) return;
+  // The account being left becomes a snapshot of "now"; the one entered becomes live.
+  const leaving = accountDefs.find((d) => d.id === activeId);
+  if (leaving) leaving.syncedAgo = 0;
+  activeId = id;
+  target.syncedAgo = 0;
+};
+export const mockRemove = (id: string) => {
+  if (id !== activeId) accountDefs = accountDefs.filter((d) => d.id !== id);
+};
+export const mockLabel = (key: string, label: string) => {
+  const d = accountDefs.find((x) => keyOf(x) === key);
+  if (d) d.label = label.trim() || null;
+};
+
+export const mockPrefs = (): TailscalePrefs => ({
+  RouteAll: false,
+  ExitNodeID: '',
+  ExitNodeAllowLANAccess: false,
+  CorpDNS: true,
+  RunSSH: false,
+  RunWebClient: false,
+  WantRunning: true,
+  ShieldsUp: false,
+  AdvertiseRoutes: null,
+  Hostname: '',
+  OperatorUser: 'alex',
+  AutoUpdate: { Check: true, Apply: true }
+});
+
+export const mockNetcheck = (): NetcheckResult => ({
+  UDP: true,
+  IPv4: true,
+  IPv6: false,
+  MappingVariesByDestIP: false,
+  Hairpinning: true,
+  PreferredDERP: 1,
+  RegionLatency: {
+    '1': 18_400_000,
+    '12': 41_900_000,
+    '2': 71_000_000,
+    '4': 96_300_000,
+    '9': 38_200_000,
+    '3': 231_000_000
+  }
+});
+
+export const mockDerp: DerpRegion[] = [
+  { id: 1, code: 'nyc', name: 'New York City' },
+  { id: 2, code: 'sfo', name: 'San Francisco' },
+  { id: 3, code: 'sin', name: 'Singapore' },
+  { id: 4, code: 'fra', name: 'Frankfurt' },
+  { id: 9, code: 'dfw', name: 'Dallas' },
+  { id: 12, code: 'ord', name: 'Chicago' }
+];
+
+export const mockPing = (target: string): PingResult => ({
+  raw: `pong from ${target} via 192.0.2.31:41641 in 4ms`,
+  latency_ms: 4.2,
+  path: 'direct',
+  via: '192.0.2.31:41641'
+});
+
+// ---------------------------------------------------------------------------
+// Dev-only stand-ins for what Rust computes (insights.rs, diagnostics.rs, settings.rs).
+// Real builds never use these.
+// ---------------------------------------------------------------------------
+
+const DAY = 86_400_000;
+const daysUntilIso = (iso?: string) => (!iso || iso.startsWith('0001-') ? null : Math.floor((new Date(iso).getTime() - Date.now()) / DAY));
+
+function insightsOf(status: TailscaleStatus): Insights {
+  const peers: Insights['peers'] = {};
+  const warnings: Warning[] = [];
+  let online = 0;
+  let direct = 0;
+  let relayed = 0;
+  let exits = 0;
+  let exitInUse: string | null = null;
+  const list = Object.values(status.Peer ?? {});
+  for (const p of list) {
+    const path: PathKind = p.Online !== true ? 'offline' : p.CurAddr ? 'direct' : p.Active && (p.Relay || p.PeerRelay) ? 'relay' : 'idle';
+    const days = daysUntilIso(p.KeyExpiry);
+    if (p.Online) online++;
+    if (path === 'direct') direct++;
+    if (path === 'relay') relayed++;
+    if (p.ExitNodeOption) exits++;
+    if (p.ExitNode) exitInUse = p.ID;
+    if (!p.Expired && days !== null && days <= 14) {
+      warnings.push({ kind: 'key_expiry', severity: days <= 1 ? 'danger' : 'warn', subject: p.HostName, message: days <= 0 ? 'key expires today. Re-authenticate it to stay connected.' : `key expires in ${days} day${days === 1 ? '' : 's'}. Re-authenticate it to stay connected.`, self_node: false, days });
+    }
+    peers[p.ID] = {
+      path,
+      key_days: days,
+      key_state: p.Expired || (days !== null && days < 0) ? 'expired' : days === null ? 'unknown' : days === 0 ? 'today' : days <= 7 ? 'soon' : days <= 14 ? 'notice' : 'ok'
+    };
+  }
+  const selfDays = daysUntilIso(status.Self?.KeyExpiry);
+  for (const h of status.Health ?? []) warnings.push({ kind: 'health', severity: 'warn', subject: '', message: h, self_node: true, days: null });
+  return { total: list.length, online, offline: list.length - online, direct, relayed, exit_nodes_available: exits, exit_node_in_use: exitInUse, self_key_days: selfDays, warnings, peers };
+}
+
+export const mockBundle = (): StatusBundle => {
+  const status = mockStatus();
+  return { status, insights: insightsOf(status), updated_at: Date.now() };
+};
+
+export const mockDiagnostics = (): Diagnostics => ({
+  overall: 'ok',
+  cli_path: '/usr/bin/tailscale',
+  cli_version: '1.96.2',
+  checks: [
+    { id: 'cli', title: 'Tailscale command-line tool', state: 'ok', detail: 'Found at /usr/bin/tailscale (version 1.96.2).', fix: null, link: null },
+    { id: 'version', title: 'Tailscale version', state: 'ok', detail: 'Recent enough for every feature.', fix: null, link: null },
+    { id: 'daemon', title: 'Tailscale service', state: 'ok', detail: 'The background service is running and reachable.', fix: null, link: null },
+    { id: 'login', title: 'Connection', state: 'ok', detail: 'Signed in and connected.', fix: null, link: null },
+    { id: 'mcp', title: 'AI agent server', state: 'ok', detail: 'Listening on 127.0.0.1 (token required).', fix: null, link: null }
+  ]
+});
+
+let settingsState: AppSettings = {
+  launch_at_login: false,
+  start_minimized: true,
+  close_to_tray: false,
+  notifications: { key_expiry: true, connection: true, exit_node: true, devices: false, app_update: true },
+  updates: { check_automatically: true }
+};
+export const mockSettings = (): AppSettingsView => ({ settings: settingsState, autostart_enabled: settingsState.launch_at_login });
+export const mockSetSettings = (s: AppSettings): AppSettingsView => {
+  settingsState = s;
+  return mockSettings();
+};
+
+// ---- App updates (browser preview only). `?appupdate=` seeds a scenario for screenshots. ----
+const NOTES = `Added a first-run setup check that explains what is missing.
+Fixed the tray menu showing a stale account after switching.
+
+- New: Taildrop receive from the tray
+- Changed: device rows load faster on large tailnets`;
+
+const INSTALLS: Record<string, InstallInfo> = {
+  self: { kind: 'app_image', self_update: true, detail: 'Updates replace this AppImage file in place.' },
+  package: {
+    kind: 'linux_package',
+    self_update: false,
+    detail: 'This copy was installed from a .deb or .rpm package, so your package manager owns its files. Download the newer package from the release page and install it over this one.'
+  }
+};
+
+function seed(): AppUpdateState {
+  const scenario = typeof window === 'undefined' ? '' : (new URLSearchParams(window.location.search).get('appupdate') ?? 'available');
+  const base: AppUpdateState = {
+    current_version: '1.0.0',
+    install: scenario === 'package' ? INSTALLS.package : INSTALLS.self,
+    phase: { kind: 'available' },
+    release: { version: '1.1.0', notes: NOTES, published: '2026-12-01T12:00:00+00:00', url: 'https://github.com/imyourboyroy/tailscale-manager/releases/tag/v1.1.0' },
+    last_checked: Math.floor(Date.now() / 1000) - 300,
+    skipped: false,
+    just_updated: null,
+    releases_url: 'https://github.com/imyourboyroy/tailscale-manager/releases'
+  };
+  const phases: Record<string, UpdatePhase> = {
+    uptodate: { kind: 'up_to_date' },
+    downloading: { kind: 'downloading', received: 12_400_000, total: 31_000_000, percent: 40 },
+    ready: { kind: 'ready' },
+    failed: { kind: 'failed', message: 'Could not reach GitHub. Check your internet connection and try again.' }
+  };
+  if (scenario in phases) base.phase = phases[scenario];
+  if (scenario === 'uptodate') base.release = null;
+  if (scenario === 'updated') {
+    base.phase = { kind: 'up_to_date' };
+    base.release = null;
+    base.just_updated = '0.9.0';
+  }
+  return base;
+}
+
+let appUpdate = seed();
+const appUpdateListeners = new Set<(s: AppUpdateState) => void>();
+const pushAppUpdate = (patch: Partial<AppUpdateState>) => {
+  appUpdate = { ...appUpdate, ...patch };
+  for (const cb of appUpdateListeners) cb(appUpdate);
+  return appUpdate;
+};
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export const mockAppUpdate = (): AppUpdateState => appUpdate;
+export const mockOnAppUpdate = (cb: (s: AppUpdateState) => void) => {
+  appUpdateListeners.add(cb);
+  return () => appUpdateListeners.delete(cb);
+};
+export const mockCheckAppUpdate = async () => {
+  pushAppUpdate({ phase: { kind: 'checking' } });
+  await wait(600);
+  return pushAppUpdate({ phase: appUpdate.release ? { kind: 'available' } : { kind: 'up_to_date' }, last_checked: Math.floor(Date.now() / 1000) });
+};
+export const mockDownloadAppUpdate = async () => {
+  const total = 31_000_000;
+  for (let p = 0; p <= 100; p += 10) {
+    pushAppUpdate({ phase: { kind: 'downloading', received: Math.floor((total * p) / 100), total, percent: p } });
+    await wait(150);
+  }
+  return pushAppUpdate({ phase: { kind: 'ready' } });
+};
+export const mockInstallAppUpdate = async () => {
+  pushAppUpdate({ phase: { kind: 'installing' } });
+  await wait(900);
+  pushAppUpdate({ phase: { kind: 'up_to_date' }, release: null, just_updated: appUpdate.current_version, current_version: appUpdate.release?.version ?? appUpdate.current_version });
+};
+export const mockSkipAppUpdate = (version: string) => pushAppUpdate({ skipped: appUpdate.release?.version === version });
+export const mockDismissAppUpdateNotice = () => pushAppUpdate({ just_updated: null });

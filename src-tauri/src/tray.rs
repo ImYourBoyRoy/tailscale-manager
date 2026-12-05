@@ -1,0 +1,271 @@
+// ./src-tauri/src/tray.rs
+/*
+ * System-tray / menu-bar presence: a status-aware icon, a tooltip, and a menu that is rebuilt only
+ * when its content changes (status line, connect/disconnect, exit node, accounts). All behaviour is
+ * Rust; the web layer never touches the tray.
+ */
+
+use crate::accounts::AccountView;
+use crate::app_update::AppUpdates;
+use crate::insights::{Severity, StatusBundle};
+use parking_lot::Mutex;
+use tauri::image::Image;
+use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, Wry};
+
+const ON: &[u8] = include_bytes!("../icons/tray-on.png");
+const OFF: &[u8] = include_bytes!("../icons/tray-off.png");
+const ATTENTION: &[u8] = include_bytes!("../icons/tray-attention.png");
+const TEMPLATE_ON: &[u8] = include_bytes!("../icons/tray-template.png");
+const TEMPLATE_OFF: &[u8] = include_bytes!("../icons/tray-template-off.png");
+
+pub const TRAY_ID: &str = "main";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    On,
+    Off,
+    Attention,
+}
+
+#[derive(Default)]
+pub struct TrayState {
+    signature: Mutex<String>,
+    /// Last icon and tooltip applied, so unchanged values are not re-sent (on Linux every icon set rewrites a file).
+    applied: Mutex<(Option<Look>, String)>,
+}
+
+/// Connected and healthy / needs attention / off.
+pub fn look(b: &StatusBundle) -> Look {
+    match b.status.backend_state.as_str() {
+        "Running" => {
+            if b.insights.warnings.iter().any(|w| w.severity != Severity::Info) {
+                Look::Attention
+            } else {
+                Look::On
+            }
+        }
+        "NeedsLogin" | "NeedsMachineAuth" => Look::Attention,
+        _ => Look::Off,
+    }
+}
+
+fn is_macos() -> bool {
+    cfg!(target_os = "macos")
+}
+
+fn icon_for(look: Look) -> Option<Image<'static>> {
+    let bytes = match (is_macos(), look) {
+        (true, Look::Off) => TEMPLATE_OFF,
+        (true, _) => TEMPLATE_ON,
+        (false, Look::On) => ON,
+        (false, Look::Off) => OFF,
+        (false, Look::Attention) => ATTENTION,
+    };
+    Image::from_bytes(bytes).ok()
+}
+
+fn status_line(b: &StatusBundle) -> String {
+    match b.status.backend_state.as_str() {
+        "Running" => format!("Connected · {} of {} devices online", b.insights.online, b.insights.total),
+        "Stopped" => "Disconnected".into(),
+        "NeedsLogin" | "NoState" => "Signed out".into(),
+        "NeedsMachineAuth" => "Waiting for approval".into(),
+        "Starting" => "Connecting…".into(),
+        other => other.to_string(),
+    }
+}
+
+fn exit_node_name(b: &StatusBundle) -> Option<String> {
+    let id = b.insights.exit_node_in_use.as_deref()?;
+    b.status.peer.as_ref()?.values().find(|p| p.id == id).map(|p| p.host_name.clone())
+}
+
+fn account_label(a: &AccountView) -> String {
+    a.label.clone().filter(|l| !l.is_empty()).unwrap_or_else(|| if a.nickname.is_empty() { a.account.clone() } else { a.nickname.clone() })
+}
+
+/// The menu entry for an app update, when there is one worth showing.
+fn update_label(app: &AppHandle) -> Option<String> {
+    let (version, ready) = app.try_state::<AppUpdates>()?.tray_offer()?;
+    Some(if ready { format!("Restart to update to {version}") } else { format!("Update available: {version}") })
+}
+
+/// Everything the menu shows, as one string: when it is unchanged the menu is not rebuilt.
+fn signature(b: &StatusBundle, accounts: &[AccountView], update: Option<&str>) -> String {
+    let accts: Vec<String> = accounts.iter().map(|a| format!("{}:{}:{}", a.id, a.selected, account_label(a))).collect();
+    format!("{}|{}|{:?}|{}|{}", status_line(b), exit_node_name(b).unwrap_or_default(), look(b), accts.join(","), update.unwrap_or_default())
+}
+
+fn build_menu(app: &AppHandle, b: &StatusBundle, accounts: &[AccountView]) -> tauri::Result<Menu<Wry>> {
+    let running = b.status.backend_state == "Running";
+    let header = MenuItem::with_id(app, "status", status_line(b), false, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Open Tailscale Manager", true, None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", if running { "Disconnect" } else { "Connect" }, !matches!(b.status.backend_state.as_str(), "NeedsLogin" | "NoState"), None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+
+    let menu = Menu::new(app)?;
+    menu.append(&header)?;
+    menu.append(&open)?;
+    menu.append(&sep1)?;
+    menu.append(&toggle)?;
+    if let Some(name) = exit_node_name(b) {
+        menu.append(&MenuItem::with_id(app, "exit-off", format!("Stop using exit node ({})", name), true, None::<&str>)?)?;
+    }
+    if accounts.len() > 1 {
+        let sub = Submenu::with_id(app, "accounts", "Switch account", true)?;
+        for a in accounts {
+            sub.append(&CheckMenuItem::with_id(app, format!("account:{}", a.id), account_label(a), true, a.selected, None::<&str>)?)?;
+        }
+        menu.append(&sub)?;
+    }
+    menu.append(&sep2)?;
+    if let Some(label) = update_label(app) {
+        menu.append(&MenuItem::with_id(app, "app-update", label, true, None::<&str>)?)?;
+    }
+    menu.append(&quit)?;
+    Ok(menu)
+}
+
+pub fn show_main_window(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.unminimize();
+        let _ = w.set_focus();
+    }
+}
+
+fn on_menu(app: &AppHandle, event: MenuEvent) {
+    let id = event.id().as_ref().to_string();
+    match id.as_str() {
+        "open" => show_main_window(app),
+        "app-update" => {
+            show_main_window(app);
+            let _ = app.emit("navigate", "updates");
+        }
+        "quit" => app.exit(0),
+        "toggle" => spawn_op(app, |a| async move { crate::commands::toggle_connection(&a).await }),
+        "exit-off" => spawn_op(app, |a| async move { crate::commands::stop_exit_node(&a).await }),
+        other => {
+            if let Some(account_id) = other.strip_prefix("account:") {
+                let account_id = account_id.to_string();
+                spawn_op(app, move |a| async move { crate::commands::switch_account_op(&a, &account_id).await.map(|_| ()) });
+            }
+        }
+    }
+}
+
+/// Runs a tray action off the UI thread, logs a failure, then asks the monitor for a fresh status.
+fn spawn_op<F, Fut>(app: &AppHandle, op: F)
+where
+    F: FnOnce(AppHandle) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
+{
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(e) = op(app.clone()).await {
+            let state = app.state::<crate::AppState>();
+            state.logger.log(Some(&app), crate::debug_logger::LogLevel::Error, "Tray", &e, None);
+        }
+        app.state::<crate::monitor::Monitor>().wake();
+    });
+}
+
+/// Creates the tray icon with a minimal menu; `update` fills in the real content once a status arrives.
+pub fn build(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Tailscale Manager", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &sep, &quit])?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("Tailscale Manager")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(on_menu)
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                show_main_window(tray.app_handle());
+            }
+        });
+    // On macOS the menu-bar icons are monochrome "template" images (adapting to light and dark bars);
+    // `icon_templated` is a plain `icon` on Linux and Windows.
+    if let Some(icon) = icon_for(Look::Off) {
+        builder = builder.icon_templated(icon);
+    }
+    builder.build(app)?;
+    Ok(())
+}
+
+/// Refreshes icon, tooltip and (when its content changed) menu from the latest status.
+pub fn update(app: &AppHandle, b: &StatusBundle, accounts: &[AccountView]) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
+    apply_look(app, &tray, look(b), &format!("Tailscale Manager: {}", status_line(b)));
+    let sig = signature(b, accounts, update_label(app).as_deref());
+    let state = app.state::<TrayState>();
+    let mut last = state.signature.lock();
+    if *last != sig
+        && let Ok(menu) = build_menu(app, b, accounts)
+    {
+        let _ = tray.set_menu(Some(menu));
+        *last = sig;
+    }
+}
+
+/// Sets icon and tooltip only when they changed.
+fn apply_look(app: &AppHandle, tray: &tauri::tray::TrayIcon, look: Look, tooltip: &str) {
+    let state = app.state::<TrayState>();
+    let mut applied = state.applied.lock();
+    if applied.1 != tooltip {
+        let _ = tray.set_tooltip(Some(tooltip.to_string()));
+        applied.1 = tooltip.to_string();
+    }
+    if applied.0 != Some(look) {
+        if let Some(icon) = icon_for(look) {
+            let _ = tray.set_icon_templated(Some(icon));
+        }
+        applied.0 = Some(look);
+    }
+}
+
+/// Shown when Tailscale cannot be reached, so the tray never keeps claiming "Connected".
+pub fn show_unavailable(app: &AppHandle) {
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        apply_look(app, &tray, Look::Off, "Tailscale Manager: Tailscale is unavailable");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::insights::{bundle, tests::{NOW, status}};
+
+    #[test]
+    fn look_reflects_state_and_warnings() {
+        // The shared fixture carries health warnings, so a running device needs attention.
+        assert_eq!(look(&bundle(status("Running", None, true), NOW)), Look::Attention);
+        assert_eq!(look(&bundle(status("Stopped", None, true), NOW)), Look::Off);
+        assert_eq!(look(&bundle(status("NeedsLogin", None, true), NOW)), Look::Attention);
+    }
+
+    #[test]
+    fn status_line_and_signature_change_with_content() {
+        let a = bundle(status("Running", None, true), NOW);
+        let b = bundle(status("Running", Some("b"), true), NOW);
+        assert!(status_line(&a).starts_with("Connected · 3 of 4"));
+        assert_ne!(signature(&a, &[], None), signature(&b, &[], None), "exit node changes the menu");
+        assert_eq!(exit_node_name(&b).as_deref(), Some("relay-box"));
+        assert_eq!(signature(&a, &[], None), signature(&a, &[], None));
+        assert_ne!(signature(&a, &[], None), signature(&a, &[], Some("Update available: 2.0.0")), "an app update changes the menu");
+    }
+
+    #[test]
+    fn icons_decode() {
+        for bytes in [ON, OFF, ATTENTION, TEMPLATE_ON, TEMPLATE_OFF] {
+            assert!(Image::from_bytes(bytes).is_ok());
+        }
+    }
+}

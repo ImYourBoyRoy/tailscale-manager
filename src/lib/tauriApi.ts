@@ -1,0 +1,348 @@
+// ./src/lib/tauriApi.ts
+/*
+ * Tauri IPC wrapper. Inside the desktop app every call goes to a Rust command; in a plain
+ * browser (npm run dev) a fictional tailnet from mock.ts is served so the UI can be developed
+ * and screenshotted without Tailscale.
+ */
+
+import { invoke } from '@tauri-apps/api/core';
+import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import type {
+  AccountSnapshot,
+  ApiCheck,
+  AppUpdateState,
+  ApiCredentialInput,
+  LiveRefresh,
+  AppSettings,
+  AppSettingsView,
+  Diagnostics,
+  StatusBundle,
+  AccountView,
+  DerpRegion,
+  LogEntry,
+  McpInfo,
+  NetcheckResult,
+  PingResult,
+  TailscaleSetOptions,
+  TailscalePrefs,
+  TailscaleStatus,
+  TailscaleUpOptions,
+  UpdateCheckResult
+} from './types';
+
+export const isTauri = (): boolean =>
+  typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
+
+const mock = () => import('./mock');
+
+/** Normalises Tauri's string errors / Error objects into a message. */
+export function errorMessage(e: unknown): string {
+  if (typeof e === 'string') return e;
+  if (e instanceof Error) return e.message;
+  try {
+    return JSON.stringify(e);
+  } catch {
+    return String(e);
+  }
+}
+
+/** The latest status the backend monitor has (fetching once when nothing is cached yet). */
+export async function fetchStatusBundle(): Promise<StatusBundle> {
+  if (isTauri()) return invoke<StatusBundle>('get_status_bundle');
+  return (await mock()).mockBundle();
+}
+
+/** Forces a fresh read now (after an action) and returns it. */
+export async function refreshStatusBundle(): Promise<StatusBundle> {
+  if (isTauri()) return invoke<StatusBundle>('refresh_status');
+  return (await mock()).mockBundle();
+}
+
+/** Pushed by the backend monitor whenever it reads a new status. */
+export async function onStatusUpdate(cb: (b: StatusBundle) => void): Promise<UnlistenFn | null> {
+  if (!isTauri()) return null;
+  return listen<StatusBundle>('status-update', (e) => cb(e.payload));
+}
+
+export async function onStatusError(cb: (message: string) => void): Promise<UnlistenFn | null> {
+  if (!isTauri()) return null;
+  return listen<string>('status-error', (e) => cb(e.payload));
+}
+
+export async function runDiagnostics(): Promise<Diagnostics> {
+  if (isTauri()) return invoke<Diagnostics>('run_diagnostics');
+  return (await mock()).mockDiagnostics();
+}
+
+export async function getAppSettings(): Promise<AppSettingsView> {
+  if (isTauri()) return invoke<AppSettingsView>('get_app_settings');
+  return (await mock()).mockSettings();
+}
+
+export async function setAppSettings(settings: AppSettings): Promise<AppSettingsView> {
+  if (isTauri()) return invoke<AppSettingsView>('set_app_settings', { settings });
+  return (await mock()).mockSetSettings(settings);
+}
+
+export async function testNotification(): Promise<void> {
+  if (isTauri()) await invoke('test_notification');
+}
+
+/** Moves files waiting in the Taildrop inbox to Downloads; returns their names. */
+export async function receiveFiles(): Promise<string[]> {
+  if (isTauri()) return invoke<string[]>('receive_files');
+  return ['photo.jpg', 'notes.txt'];
+}
+
+/** Tailscale's suggested exit node, if it has one. */
+export async function suggestExitNode(): Promise<string | null> {
+  if (isTauri()) return invoke<string | null>('suggest_exit_node');
+  return 'nas.tail-example.ts.net';
+}
+
+export async function fetchPrefs(): Promise<TailscalePrefs> {
+  if (isTauri()) return invoke<TailscalePrefs>('get_prefs');
+  return (await mock()).mockPrefs();
+}
+
+export async function fetchNetcheck(): Promise<NetcheckResult> {
+  if (isTauri()) return invoke<NetcheckResult>('get_netcheck');
+  return (await mock()).mockNetcheck();
+}
+
+export async function fetchDerpRegions(): Promise<DerpRegion[]> {
+  if (isTauri()) return invoke<DerpRegion[]>('get_derp_regions');
+  return (await mock()).mockDerp;
+}
+
+export async function tailscaleUp(opts: TailscaleUpOptions): Promise<string> {
+  if (isTauri()) return invoke<string>('tailscale_up', { opts });
+  return 'ok (browser preview)';
+}
+
+/** Connects when off, disconnects when on: the decision is made in Rust (same as the tray item). */
+export async function toggleConnection(): Promise<void> {
+  if (isTauri()) await invoke('toggle_connection_cmd');
+}
+
+export async function tailscaleSet(opts: TailscaleSetOptions): Promise<string> {
+  if (isTauri()) return invoke<string>('tailscale_set', { opts });
+  return 'ok (browser preview)';
+}
+
+export async function tailscaleDown(): Promise<string> {
+  if (isTauri()) return invoke<string>('tailscale_down');
+  return 'ok (browser preview)';
+}
+
+export async function tailscaleLogout(): Promise<string> {
+  if (isTauri()) return invoke<string>('tailscale_logout');
+  return 'ok (browser preview)';
+}
+
+export async function generateAuthUrl(): Promise<string> {
+  if (isTauri()) return invoke<string>('generate_auth_url');
+  return 'https://login.tailscale.com/a/example';
+}
+
+export async function grantOperator(): Promise<string> {
+  if (isTauri()) return invoke<string>('grant_operator');
+  return 'Operator permission granted (browser preview)';
+}
+
+export async function listAccounts(): Promise<AccountView[]> {
+  if (isTauri()) return invoke<AccountView[]>('list_accounts');
+  return (await mock()).mockAccounts();
+}
+
+export async function getAccountSnapshots(): Promise<Record<string, AccountSnapshot>> {
+  if (isTauri()) return invoke<Record<string, AccountSnapshot>>('get_account_snapshots');
+  return (await mock()).mockSnapshots();
+}
+
+export async function switchAccount(id: string): Promise<string> {
+  if (isTauri()) return invoke<string>('switch_account', { id });
+  (await mock()).mockSwitch(id);
+  return 'switched (browser preview)';
+}
+
+/** Starts a browser sign-in for another account while keeping the current one signed in. Returns the sign-in URL. */
+export async function addAccount(): Promise<string> {
+  if (isTauri()) return invoke<string>('add_account');
+  return 'https://login.tailscale.com/a/example';
+}
+
+export async function cancelLogin(): Promise<void> {
+  if (isTauri()) await invoke('cancel_login');
+}
+
+export async function removeAccount(id: string): Promise<string> {
+  if (isTauri()) return invoke<string>('remove_account', { id });
+  (await mock()).mockRemove(id);
+  return 'removed (browser preview)';
+}
+
+export async function setAccountLabel(key: string, label: string): Promise<void> {
+  if (isTauri()) return invoke<void>('set_account_label', { key, label });
+  (await mock()).mockLabel(key, label);
+}
+
+/** Validates and stores an API credential for an account (keychain), enabling its live device list. */
+export async function setAccountApi(key: string, input: ApiCredentialInput): Promise<ApiCheck> {
+  if (isTauri()) return invoke<ApiCheck>('set_account_api', { key, input });
+  return (await mock()).mockSetApi(key, true);
+}
+
+export async function removeAccountApi(key: string): Promise<void> {
+  if (isTauri()) return invoke<void>('remove_account_api', { key });
+  await (await mock()).mockSetApi(key, false);
+}
+
+/** Re-reads, through the API, the devices of non-connected accounts that have a credential. */
+export async function refreshLiveAccounts(): Promise<LiveRefresh[]> {
+  if (isTauri()) return invoke<LiveRefresh[]>('refresh_live_accounts');
+  return [];
+}
+
+export async function getLockStatus(): Promise<string> {
+  if (isTauri()) return invoke<string>('get_lock_status');
+  return 'Tailnet Lock is not enabled. (browser preview)';
+}
+
+export async function getServeStatus(): Promise<string> {
+  if (isTauri()) return invoke<string>('get_serve_status');
+  return '{}\n(browser preview)';
+}
+
+export async function getFunnelStatus(): Promise<string> {
+  if (isTauri()) return invoke<string>('get_funnel_status');
+  return '{}\n(browser preview)';
+}
+
+export async function sendFile(target: string, filePath: string): Promise<string> {
+  if (isTauri()) return invoke<string>('send_file', { target, filePath });
+  return 'sent (browser preview)';
+}
+
+export async function pingPeer(target: string): Promise<PingResult> {
+  if (isTauri()) return invoke<PingResult>('ping_peer', { target });
+  return (await mock()).mockPing(target);
+}
+
+export async function forgetPeer(target: string): Promise<string> {
+  if (isTauri()) return invoke<string>('forget_peer', { target });
+  return 'forgotten (browser preview)';
+}
+
+export async function checkUpdate(): Promise<UpdateCheckResult> {
+  if (isTauri()) return invoke<UpdateCheckResult>('check_update');
+  return {
+    is_installed: true,
+    installed_version: '1.96.2',
+    candidate_version: '1.96.2',
+    update_available: false
+  };
+}
+
+export async function upgradeTailscale(): Promise<string> {
+  if (isTauri()) return invoke<string>('upgrade_tailscale');
+  return 'upgraded (browser preview)';
+}
+
+// ---- Updates of this app. The backend owns the whole flow and publishes `app-update` events. ----
+export async function getAppUpdate(): Promise<AppUpdateState> {
+  if (isTauri()) return invoke<AppUpdateState>('get_app_update');
+  return (await mock()).mockAppUpdate();
+}
+
+export async function checkAppUpdate(): Promise<AppUpdateState> {
+  if (isTauri()) return invoke<AppUpdateState>('check_app_update');
+  return (await mock()).mockCheckAppUpdate();
+}
+
+export async function downloadAppUpdate(): Promise<AppUpdateState> {
+  if (isTauri()) return invoke<AppUpdateState>('download_app_update');
+  return (await mock()).mockDownloadAppUpdate();
+}
+
+/** Installs the downloaded update and restarts; only returns (with an error) when that failed. */
+export async function installAppUpdate(): Promise<void> {
+  if (isTauri()) return invoke<void>('install_app_update');
+  return (await mock()).mockInstallAppUpdate();
+}
+
+export async function skipAppUpdate(version: string): Promise<AppUpdateState> {
+  if (isTauri()) return invoke<AppUpdateState>('skip_app_update', { version });
+  return (await mock()).mockSkipAppUpdate(version);
+}
+
+export async function dismissAppUpdateNotice(): Promise<AppUpdateState> {
+  if (isTauri()) return invoke<AppUpdateState>('dismiss_app_update_notice');
+  return (await mock()).mockDismissAppUpdateNotice();
+}
+
+export async function onAppUpdate(cb: (s: AppUpdateState) => void): Promise<UnlistenFn | null> {
+  if (!isTauri()) return (await mock()).mockOnAppUpdate(cb);
+  return listen<AppUpdateState>('app-update', (e) => cb(e.payload));
+}
+
+/** The backend asks the window to open a page (the tray's update entry). */
+export async function onNavigate(cb: (view: string) => void): Promise<UnlistenFn | null> {
+  if (!isTauri()) return null;
+  return listen<string>('navigate', (e) => cb(e.payload));
+}
+
+/** Opens an https URL in the system browser (window.open is a no-op in a Tauri webview). */
+export async function openUrl(url: string): Promise<void> {
+  if (isTauri()) return invoke<void>('open_url', { url });
+  window.open(url, '_blank', 'noopener');
+}
+
+export async function getMcpInfo(): Promise<McpInfo> {
+  if (isTauri()) return invoke<McpInfo>('get_mcp_info');
+  return {
+    endpoint: 'http://127.0.0.1:46382/mcp',
+    port: 46382,
+    token: '0'.repeat(64),
+    listening: true,
+    error: null
+  };
+}
+
+/** Runs a JSON-RPC request through the in-process MCP dispatcher (no HTTP, no token needed). */
+export async function mcpLocalCall(method: string, params?: unknown): Promise<unknown> {
+  if (isTauri()) return invoke<unknown>('mcp_local_call', { method, params });
+  return { note: 'The MCP tool tester needs the desktop app.' };
+}
+
+export async function getDebugLogs(): Promise<LogEntry[]> {
+  if (isTauri()) return invoke<LogEntry[]>('get_debug_logs');
+  return [
+    {
+      id: 'preview-1',
+      timestamp: new Date().toISOString(),
+      level: 'Info',
+      source: 'Preview',
+      message: 'Running in browser preview mode with a fictional tailnet.'
+    }
+  ];
+}
+
+export async function clearDebugLogs(): Promise<void> {
+  if (isTauri()) await invoke('clear_debug_logs');
+}
+
+export async function subscribeDebugLogs(
+  callback: (entry: LogEntry) => void
+): Promise<UnlistenFn | null> {
+  if (!isTauri()) return null;
+  return listen<LogEntry>('debug-log-event', (event) => callback(event.payload));
+}
+
+/** Files dropped onto the window (absolute paths), for Taildrop. */
+export async function subscribeFileDrops(
+  callback: (paths: string[]) => void
+): Promise<UnlistenFn | null> {
+  if (!isTauri()) return null;
+  return listen<{ paths: string[] }>('tauri://drag-drop', (event) => callback(event.payload.paths));
+}

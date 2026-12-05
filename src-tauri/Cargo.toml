@@ -1,0 +1,56 @@
+[package]
+name = "tailscale-manager"
+version = "1.0.0"
+description = "Cross-platform desktop GUI and MCP control hub for Tailscale"
+authors = ["Roy Dawson IV <22266453+ImYourBoyRoy@users.noreply.github.com>"]
+edition = "2024"
+
+[lib]
+# Distinct from the binary name: Tauri's CLI misbehaves when lib and bin share a name.
+name = "tailscale_manager_lib"
+
+[build-dependencies]
+tauri-build = { version = "^2.8.0", features = [] }
+
+[dependencies]
+tauri = { version = "^2.13.0", features = ["tray-icon", "image-png"] }
+serde = { version = "^1.0.229", features = ["derive"] }
+serde_json = "^1.0.154"
+tokio = { version = "^1.54.0", features = ["full"] }
+axum = "^0.8.1"
+chrono = { version = "^0.4.45", features = ["serde"] }
+parking_lot = "^0.12.3"
+getrandom = "^0.3.1"
+tauri-plugin-opener = "^2.7.3"
+tauri-plugin-single-instance = "^2.5.5"
+tauri-plugin-notification = "^2.8.1"
+tauri-plugin-autostart = "^2.7.0"
+tauri-plugin-window-state = "^2.5.1"
+# Control-plane API client (src/tsapi.rs). rustls only: no OpenSSL / native-tls anywhere in the tree.
+reqwest = { version = "^0.13.5", default-features = false, features = ["json", "form", "rustls", "system-proxy"] }
+# OS keychain access (src/credentials.rs): keyring-core plus one native store per platform.
+keyring-core = "^1.1.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+apple-native-keyring-store = { version = "^1.0.3", features = ["keychain"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-native-keyring-store = "^1.1.0"
+
+# Linux and the BSDs: pure-Rust Secret Service client (zbus). No libdbus / libsecret / OpenSSL.
+[target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
+zbus-secret-service-keyring-store = { version = "^1.0.1", features = ["rt-async-io-crypto-rust"] }
+
+# Signed in-app updates (src/app_update.rs); desktop only.
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-updater = "^2.14.1"
+
+[dev-dependencies]
+tauri = { version = "^2.13.0", features = ["test"] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

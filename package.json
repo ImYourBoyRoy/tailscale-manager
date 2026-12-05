@@ -1,0 +1,38 @@
+{
+  "name": "tailscale-manager",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check:tokens": "node scripts/check-tokens.mjs",
+    "check": "node scripts/check-tokens.mjs && node scripts/release/check-versions.mjs && svelte-check --tsconfig ./tsconfig.json",
+    "tauri": "tauri",
+    "build:app": "tauri build --no-bundle && mkdir -p app && cp src-tauri/target/release/tailscale-manager app/tailscale-manager.new && mv -f app/tailscale-manager.new app/tailscale-manager",
+    "wcag:static": "node scripts/wcag_auditor/src/cli.mjs run --config wcag-auditor.static.config.mjs",
+    "wcag:automated": "node scripts/wcag_auditor/src/cli.mjs run --config wcag-auditor.automated.config.mjs",
+    "wcag:audit": "node scripts/wcag_auditor/src/cli.mjs run --config wcag-auditor.config.mjs",
+    "icons": "node scripts/generate-icons.mjs",
+    "test": "vitest run",
+    "check:versions": "node scripts/release/check-versions.mjs"
+  },
+  "dependencies": {
+    "@lucide/svelte": "^1.83.0",
+    "@tauri-apps/api": "^2.13.0",
+    "svelte": "^5.59.2"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.2",
+    "@tauri-apps/cli": "^2.13.0",
+    "@tsconfig/svelte": "^5.0.4",
+    "svelte-check": "^4.7.8",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=26"
+  }
+}

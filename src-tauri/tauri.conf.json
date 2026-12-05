@@ -1,0 +1,57 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Tailscale Manager",
+  "version": "1.0.0",
+  "identifier": "com.imyourboyroy.tailscale-manager",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "title": "Tailscale Manager",
+        "width": 1280,
+        "height": 830,
+        "minWidth": 900,
+        "minHeight": 620,
+        "resizable": true,
+        "center": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; style-src 'self'; img-src 'self' data: https://*.googleusercontent.com; connect-src 'self' ipc: http://ipc.localhost; font-src 'self'; base-uri 'self'; form-action 'none'",
+      "devCsp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://*.googleusercontent.com; connect-src 'self' ipc: http://ipc.localhost ws://localhost:* http://localhost:* ws://127.0.0.1:* http://127.0.0.1:*; font-src 'self'; base-uri 'self'; form-action 'none'"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Utility",
+    "createUpdaterArtifacts": true,
+    "shortDescription": "Desktop console for Tailscale",
+    "longDescription": "Tailscale Manager is an unofficial desktop console for Tailscale: see how every device is really connected, manage exit nodes, subnets and Taildrop, and let AI agents inspect your tailnet. Not affiliated with Tailscale Inc.",
+    "copyright": "Copyright \u00a9 2026 Roy Dawson IV. MIT License.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "13.0"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDE0NzJDOEVBQzlDQzk4OEQKUldTTm1Neko2c2h5RkU2TE5uS3ZyT3JoUVhuY3VwTnZDT0h3dENvNlB1MHFHckNyUkh6SFhMMGcK",
+      "endpoints": ["https://github.com/imyourboyroy/tailscale-manager/releases/latest/download/latest.json"],
+      "requireSignedVersion": true,
+      "windows": { "installMode": "passive" }
+    }
+  }
+}

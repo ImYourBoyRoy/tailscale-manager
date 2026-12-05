@@ -1,0 +1,95 @@
+name: Bug report
+description: Something does not work or shows wrong information
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. **Do not report security vulnerabilities here**; see [SECURITY.md](https://github.com/imyourboyroy/tailscale-manager/blob/main/SECURITY.md) and use private vulnerability reporting.
+
+        Remove real tailnet names, device names, IP addresses, emails, auth keys and MCP tokens from everything you paste.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: Describe the problem and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open the Devices page
+        2. ...
+    validations:
+      required: true
+  - type: input
+    id: app-version
+    attributes:
+      label: Tailscale Manager version
+      description: Shown in the Debug console on startup ("Tailscale Manager vX.Y.Z initialized") or in the installer file name.
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: dropdown
+    id: install-method
+    attributes:
+      label: How did you install it?
+      options:
+        - Release package (.deb / .rpm / AppImage)
+        - Release installer (.dmg / .msi / .exe)
+        - Source build (npm run tauri build / build:app)
+        - Development mode (npm run tauri dev)
+        - Browser preview (npm run dev)
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Linux
+        - macOS
+        - Windows
+    validations:
+      required: true
+  - type: input
+    id: os-version
+    attributes:
+      label: OS version, architecture and desktop environment
+      placeholder: "Ubuntu 26.04 x86_64, GNOME 50 (Wayland)"
+    validations:
+      required: true
+  - type: input
+    id: tailscale-version
+    attributes:
+      label: Tailscale client version
+      description: Output of `tailscale version` (first line).
+      placeholder: "1.96.2"
+    validations:
+      required: true
+  - type: dropdown
+    id: tailscale-state
+    attributes:
+      label: Tailscale state when the bug occurred
+      options:
+        - Not installed
+        - Installed, daemon stopped
+        - Signed out
+        - Signed in, connected
+        - Signed in, disconnected
+        - Several accounts signed in
+        - Not sure
+  - type: textarea
+    id: logs
+    attributes:
+      label: Debug console output
+      description: Open the Debug console (Ctrl/Cmd + backtick), copy the relevant entries, and redact private data. See docs/PLATFORM_TESTING.md, "Capturing a bug report".
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Screenshots (redacted), how the official Tailscale client shows the same state, workarounds.

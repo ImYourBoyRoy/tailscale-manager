@@ -1,0 +1,62 @@
+name: Feature request
+description: Suggest an improvement or a new capability
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the idea. This app is a thin, local front end for the official Tailscale CLI; requests that fit that scope and keep the security model intact are the easiest to accept.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: What are you trying to do, and what gets in the way today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How would it work from the user's point of view?
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches, or how you handle it today (for example with the `tailscale` CLI or the official client).
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Devices / Overview
+        - Exit nodes
+        - Settings
+        - Network diagnostics
+        - Accounts
+        - MCP server / AI agents
+        - Tray / notifications / autostart
+        - Installation / packaging
+        - Accessibility
+        - Documentation
+        - Other
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platforms affected
+      multiple: true
+      options:
+        - Linux
+        - macOS
+        - Windows
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues and the README, and this is not already covered.
+          required: true
+        - label: This does not require storing passwords or weakening the MCP server's authentication.
+          required: true

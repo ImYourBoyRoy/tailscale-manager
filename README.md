@@ -1,0 +1,179 @@
+<p align="center"><img src="src-tauri/icons/128x128@2x.png" alt="Tailscale Manager icon" width="96" height="96"></p>
+
+<h1 align="center">Tailscale Manager</h1>
+
+A fast, native-feeling desktop app that shows what Tailscale's own UI doesn't: **how every device is actually connected** (direct or relayed, which DERP region, how much traffic), key expiry, health warnings, relay latency and the real state of your preferences. It runs on Linux, macOS and Windows, and embeds an [MCP](https://modelcontextprotocol.io) server so AI agents can inspect and control your tailnet.
+
+> Unofficial. Not affiliated with or endorsed by Tailscale Inc. It drives the official `tailscale` CLI that you already have installed.
+
+## Screenshots
+
+All screenshots use a fictional tailnet.
+
+![Overview page in the light theme](docs/images/overview-light.png)
+
+![Devices page in the dark theme](docs/images/devices-dark.png)
+
+![Accounts page in the dark theme](docs/images/accounts-dark.png)
+
+## Features
+
+- **Overview**: devices online, direct vs. relayed paths, exit node, key expiry, health warnings, busiest connections.
+- **Devices**: sortable, searchable table with connection path, traffic, last handshake and key expiry. Per-device details, latency ping (direct or relayed), Taildrop (send by dropping files onto the window; **receive** the inbox into Downloads), copy IP / MagicDNS name.
+- **Exit nodes**: one-click use / stop, "suggest best node" (Tailscale's own recommendation), location, local-network access toggle.
+- **Settings**: toggles read the *live* preferences (`tailscale debug prefs`) and apply instantly with `tailscale set`: DNS, accept subnet routes, shields up, SSH, exit-node advertising, advertised subnet routes, web client, auto-update, hostname. Serve / Funnel / Tailnet Lock status.
+- **Network**: UDP / IPv4 / IPv6 / NAT diagnostics and relay latency with real region names from the live DERP map.
+- **Multiple accounts**: stay signed in to several Tailscale accounts and switch between them in one click (top-bar menu or the Accounts page). Add an account without signing out of the current one, give accounts friendly names, remove or sign out. Tailscale connects **one account at a time**; Tailscale itself remembers each sign-in, so switching never asks for a password. The Devices page can show **all accounts** side by side: the connected account live, the others from a snapshot taken while they were active (clearly marked, with its age).
+- **Live view of other accounts** (optional): to see another account's devices live without switching to it, you create a **read-only** credential yourself in that account's admin console (an API access token, or an OAuth client with only the `devices:core:read` scope) and paste it in the Accounts page. It is checked against the Tailscale API and stored only in your operating system's keychain; `accounts.json` records just an on/off flag. Without a credential the other accounts keep showing snapshots. This feature has not yet been tested on real hardware.
+- **Updates**: Tailscale Manager updates itself (see [In-app updates](#in-app-updates)); the same page checks the Tailscale client against apt / Homebrew / winget. Operator permission (Linux) and admin-console shortcuts live on the Accounts and Devices pages.
+- **Setup check**: when Tailscale is missing, stopped, signed out, too old or the Linux operator permission is absent, the app says so in plain words with the fix (also under Updates).
+- **Tray / menu bar** with a status-aware icon (connected, off, needs attention), tooltip, and a menu to connect / disconnect, stop the exit node and switch account. Optional launch at login, start in the tray and close to tray (Settings → This app). A second launch just focuses the running window.
+- **Desktop notifications** (all configurable): a key about to expire, Tailscale connecting / disconnecting, the exit node going offline, optionally devices coming and going. One shared background monitor polls Tailscale (fast while the window is visible, slow in the tray), so nothing else hits the CLI.
+- Light and dark themes that follow your OS. Keyboard: `Ctrl/⌘ K` command palette, `Ctrl/⌘ 1–8` switch pages, `/` searches devices, ``Ctrl/⌘ ` `` toggles the debug console.
+- **AI agents**: local MCP server over HTTP with bearer-token auth, or headless over stdio with `tailscale-manager --mcp-stdio` (see [Security](#security)).
+
+## Install
+
+Requirements: the [Tailscale client](https://tailscale.com/download) installed (signed in or not); macOS 13+, Windows 10+ (WebView2), or Linux with WebKitGTK 4.1. The UI is written for older WebViews (Safari 15-class) as well; see [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md) for what has and has not been tested.
+
+Builds are unsigned: on macOS right-click → Open the first time; Windows SmartScreen may warn.
+
+### Linux
+
+1. **Recommended: a package from [Releases](../../releases).** They pull in the system libraries for you.
+   ```bash
+   sudo apt install ./<downloaded-file>.deb        # Debian / Ubuntu
+   sudo dnf install ./<downloaded-file>.rpm        # Fedora / RHEL
+   chmod +x ./<downloaded-file>.AppImage && ./<downloaded-file>.AppImage   # anything else
+   ```
+2. **From a source build** (`npm run build:app`, see below): install the binary, icons and launcher into your home directory, no root needed.
+   ```bash
+   ./scripts/install-linux.sh                        # -> ~/.local  (bin, icons, app-menu entry)
+   sudo ./scripts/install-linux.sh --prefix /usr/local   # system-wide
+   ./scripts/install-linux.sh --dry-run              # preview
+   ./scripts/install-linux.sh --uninstall            # remove (settings are kept)
+   ```
+   It warns, but never fails, when the `tailscale` CLI or WebKitGTK is missing.
+
+### macOS and Windows
+
+Download the `.dmg` (macOS, universal) or `.msi` / `.exe` (Windows x64 and arm64) from [Releases](../../releases) and run it.
+
+### In-app updates
+
+Tailscale Manager checks GitHub Releases for a newer version at startup and about twice a day (turn that off under **Updates**), tells you with one desktop notification per version, and shows a dot on the Updates page and an entry in the tray menu. Nothing is downloaded or installed until you press **Download and install**, and you can **Skip this version**.
+
+- **How it installs** depends on how you installed the app, and the page says which applies: an **AppImage** replaces itself, a **macOS app** in Applications replaces its bundle, a **Windows** install runs the new per-user installer, then the app reopens. **.deb / .rpm** installs are updated with a package: when the release carries one the app installs it after the system's administrator prompt, otherwise the page links to the release. Running from a disk image, a debug build or a bare binary cannot replace itself.
+- **Verification**: update packages are signed with the project's own update key, whose public half is built into the app. A package that does not verify is discarded, and each signature is bound to the version it was made for, so an old build cannot be offered as a new one. This is separate from operating-system code signing (current builds are unsigned).
+- **Privacy**: a check fetches one public file (`latest.json`) from github.com. Your tailnet, devices and account are not sent, and nothing is installed silently.
+- **Your connection is not touched**: the update replaces this app only, never Tailscale or its settings. After a restart the window reopens so you can see the result, even when the app was set to start in the tray.
+
+Maintainers: see [docs/RELEASING.md](docs/RELEASING.md) for the signing key and release steps.
+
+### Where your data lives
+
+| What | Where |
+| --- | --- |
+| MCP token (owner-only) | `<config dir>/com.imyourboyroy.tailscale-manager/mcp-token` |
+| Account labels and device snapshots (owner-only, no keys or tokens) | `<data dir>/com.imyourboyroy.tailscale-manager/accounts.json` |
+| API credentials for the optional live view (never written to a file) | the system keychain: macOS Keychain, Windows Credential Manager, or a Secret Service provider on Linux |
+| App settings (launch at login, tray, notifications, automatic update checks), owner-only | `<config dir>/com.imyourboyroy.tailscale-manager/settings.json` |
+| Which update version you skipped or were told about (owner-only) | `<config dir>/com.imyourboyroy.tailscale-manager/app-update.json` |
+| Window size and position | the window-state plugin's file in the config directory |
+| Theme, last page, sidebar state | the app's local storage |
+
+On Linux the directories are `~/.config` and `~/.local/share`. Removing the app never touches Tailscale's own state.
+
+### Build from source
+
+Maintainer native builds should run on the sibling Remote_Build server through
+a reviewed Tailscale Manager task template. No project adapter is verified
+yet, so do not upload the checkout or use a guessed remote task. The commands
+below are a manual developer fallback, not a routine build loop. Keep the
+exact project cache warm across ordinary changes; request a cold build only
+after toolchain/lockfile changes, a cache fault, the configured cache
+threshold, or for release acceptance. Preserve release bundles and the local
+app binary before any target-cache cleanup.
+
+Prerequisites: Node.js 26+ (current LTS), a stable Rust toolchain, and on Linux the Tauri system packages:
+
+```bash
+sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+```
+
+```bash
+npm ci
+npm run tauri dev      # run the app with hot reload
+npm run tauri build    # installers in src-tauri/target/release/bundle
+npm run build:app      # single release binary at ./app/tailscale-manager
+```
+
+`npm run dev` serves the UI alone in a browser with a **fictional tailnet** (no Tailscale needed), which is handy for UI work.
+
+## Security
+
+The MCP server can reconfigure your VPN, so it is locked down:
+
+- Listens on `127.0.0.1:46382` only.
+- Every request needs `Authorization: Bearer <token>`. The token is random, stored owner-only in the app config directory, and shown on the **AI agents** page.
+- Browser requests (any `Origin` header) and non-loopback `Host` headers are refused, which blocks drive-by web pages and DNS rebinding. No CORS headers are sent.
+- Auth keys are redacted from logs. Arguments to elevated Tailscale commands (`pkexec` / UAC / macOS admin prompt) are allow-listed rather than escaped; the Tailscale package updater runs fixed, non-user-controlled commands.
+- **App updates** are accepted only when their signature verifies against the public key compiled into the app and matches the announced version; the web view has no updater permissions and cannot install anything on its own.
+- The Content-Security-Policy forbids inline styles and scripts; only the dev server relaxes it.
+- `window.open` is not used; links open through an https-only command.
+- **Credentials**: the optional live-view credential lives only in the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service), is sent only to `https://api.tailscale.com` in an `Authorization` header or the OAuth token request, and is never logged or written to a file. Passwords are never handled: sign-in happens in your browser.
+
+Anyone holding the token can use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`), so treat it like a password.
+
+### Connect Claude Code
+
+```bash
+export TAILSCALE_MANAGER_MCP_TOKEN=<token from the AI agents page>
+claude mcp add --transport http tailscale http://127.0.0.1:46382/mcp \
+  --header "Authorization: Bearer $TAILSCALE_MANAGER_MCP_TOKEN"
+```
+
+Or let the client start the server itself, with no token and no window (Linux and macOS; a Windows release build has no console, so use HTTP there):
+
+```bash
+claude mcp add tailscale -- tailscale-manager --mcp-stdio
+```
+
+Tools: `get_status`, `list_peers`, `list_accounts`, `run_netcheck`, `get_logs` (read-only) and `connect`, `disconnect`, `switch_account`, `set_exit_node`.
+
+## Development
+
+| Layer | Location |
+| --- | --- |
+| Logic, persistence, tray, notifications, MCP | `src-tauri/src/` (`tailscale.rs`, `insights.rs`, `events.rs`, `diagnostics.rs`, `settings.rs`, `accounts.rs`, `monitor.rs`, `tray.rs`, `mcp_server.rs`); wiring in `lib.rs` |
+| IPC commands (thin) | `src-tauri/src/commands.rs` |
+| Shell, pages | `src/App.svelte`, `src/lib/views/` |
+| State, toasts | `src/lib/state/` (Svelte 5 runes) |
+| All styling | `src/styles/` (tokens, base, layout, components, utilities): the only place CSS lives |
+| Reusable UI | `src/lib/ui/` (Menu, Dialog, Toggle, CommandPalette, SetupCheck, …) |
+| Icons | `src-tauri/icons/icon.svg` and the `tray-*.svg` variants are the sources; `npm run icons` regenerates every size, the favicon and the tray images |
+
+Design rule: **Rust decides, the web layer presents.** Details and the per-module map are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md); contribution conventions in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+Quality gates (also run in CI, Rust on all three operating systems):
+
+```bash
+cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml
+npm run check      # design-token guard + version agreement + svelte-check
+npm test           # vitest (presentation helpers)
+npm run build
+node scripts/wcag_auditor/wcag-auditor.mjs ./src
+cargo test --manifest-path src-tauri/Cargo.toml -- --ignored   # live tests against your real tailnet
+```
+
+For browser-only UI work, `npm run dev` serves a fictional tailnet; open `/?view=devices&theme=dark` (dev only) to jump straight to a page and theme.
+
+## Accessibility
+
+Real light and dark themes, keyboard operable throughout, visible focus rings, native `<dialog>` modals, `prefers-reduced-motion` and forced-colors support. Body text contrast is ≥ 7:1 and all UI text ≥ 4.5:1 (WCAG 2.2 AA; verified against the design tokens). Interactive targets are ≥ 30 px.
+
+## License
+
+[MIT](LICENSE) © Roy Dawson IV · [imyourboyroy.com](https://imyourboyroy.com) · [GitHub](https://github.com/imyourboyroy)

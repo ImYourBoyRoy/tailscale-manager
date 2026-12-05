@@ -1,0 +1,249 @@
+REMOTE BUILD UPLOAD LIST (snapshot, generated 2026-12-04T17:35:45Z)
+
+STATUS: NOT UPLOADED. No file from this repository has been uploaded, copied or sent to any
+remote build server. This is only the list of files that the script considers eligible.
+
+The maintainer must review this list before any upload:
+  1. Re-run ./scripts/list-upload-files.sh on the exact checkout to be uploaded. This file is a
+     point-in-time snapshot and goes stale whenever files change; it also lists itself, so the
+     totals differ slightly after each regeneration.
+  2. Check the list for secrets, tokens, real tailnet data and personal data. The only expected
+     personal data is the maintainer's public name and email in src-tauri/Cargo.toml (authors).
+  3. Upload only the files in this list, never the whole directory. Excluded by design:
+     node_modules, src-tauri/target, src-tauri/vendor, dist, app, export, import, .git,
+     MEMORY.md, anything matching *.pem, *.key, .env*, *token*, *secret* (the two reviewed design
+     token files src/styles/tokens.css and scripts/check-tokens.mjs are allow-listed by exact
+     path in the script), and everything ignored by .gitignore.
+  4. The script exits non-zero if a secret-looking file or a file larger than 5 MB is present;
+     do not upload until that is resolved.
+
+Review notes for this snapshot: file names were scanned for secret patterns (only the two
+allow-listed design-token files matched); file contents were searched for emails, home-directory
+paths, access-key and token prefixes, private-key headers and tailnet-looking names. Matches were
+limited to the maintainer's public email in Cargo.toml and clearly fictional test data
+(example.com / example.invalid / .test addresses, 100.64.0.x, x.ts.net and example-tailnet.ts.net
+names, and placeholder "tskey-..." strings in unit tests of src-tauri/src/credentials.rs and
+tsapi.rs that exist to prove secrets are redacted). Secret scanners may flag those placeholder
+strings; they are not real keys. The three screenshots in docs/images were viewed: they show only
+the fictional mock tailnet (alex@example.com, workstation, 100.64.0.x).
+
+----------------------------------------------------------------------------------------------
+
+# Files eligible for upload (relative to the repository root)
+.github/CODEOWNERS
+.github/ISSUE_TEMPLATE/bug_report.yml
+.github/ISSUE_TEMPLATE/config.yml
+.github/ISSUE_TEMPLATE/feature_request.yml
+.github/dependabot.yml
+.github/pull_request_template.md
+.github/workflows/build-release.yml
+.gitignore
+AGENTS.md
+BRAND_GUIDE.md
+CHANGELOG.md
+CLAUDE.md
+CONTRIBUTING.md
+LICENSE
+README.md
+SECURITY.md
+docs/ARCHITECTURE.md
+docs/PLATFORM_TESTING.md
+docs/SUPPORT_MATRIX.md
+docs/images/accounts-dark.png
+docs/images/devices-dark.png
+docs/images/overview-light.png
+docs/remote-build-upload-list.txt
+index.html
+package-lock.json
+package.json
+public/favicon.svg
+scripts/build_wcag_runtime.mjs
+scripts/check-tokens.mjs
+scripts/generate-icons.mjs
+scripts/install-linux.sh
+scripts/list-upload-files.sh
+scripts/wcag_auditor/CHANGELOG.md
+scripts/wcag_auditor/LICENSE
+scripts/wcag_auditor/MIGRATION.md
+scripts/wcag_auditor/README.md
+scripts/wcag_auditor/SECURITY.md
+scripts/wcag_auditor/docs/ARCHITECTURE.md
+scripts/wcag_auditor/docs/CI.md
+scripts/wcag_auditor/docs/MANUAL_TESTING.md
+scripts/wcag_auditor/docs/NATIVE_INTEGRATION.md
+scripts/wcag_auditor/docs/RULE_AUTHORING.md
+scripts/wcag_auditor/docs/SOURCE_EVALUATION.md
+scripts/wcag_auditor/examples/basic/manual-evidence.json
+scripts/wcag_auditor/examples/basic/wcag-auditor.config.mjs
+scripts/wcag_auditor/examples/bevy/README.md
+scripts/wcag_auditor/examples/bevy/native-evidence.example.json
+scripts/wcag_auditor/examples/godot/README.md
+scripts/wcag_auditor/examples/godot/export_evidence.gd
+scripts/wcag_auditor/examples/tauri/wcag-auditor.config.mjs
+scripts/wcag_auditor/package.json
+scripts/wcag_auditor/scripts/lint.mjs
+scripts/wcag_auditor/scripts/package-check.mjs
+scripts/wcag_auditor/scripts/schema-check.mjs
+scripts/wcag_auditor/scripts/test-cli.mjs
+scripts/wcag_auditor/src/adapters/command-evidence.mjs
+scripts/wcag_auditor/src/adapters/index.mjs
+scripts/wcag_auditor/src/adapters/manual-evidence.mjs
+scripts/wcag_auditor/src/adapters/module.mjs
+scripts/wcag_auditor/src/adapters/native-evidence.mjs
+scripts/wcag_auditor/src/adapters/playwright-axe.mjs
+scripts/wcag_auditor/src/adapters/svelte.mjs
+scripts/wcag_auditor/src/cli.mjs
+scripts/wcag_auditor/src/core/config.mjs
+scripts/wcag_auditor/src/core/constants.mjs
+scripts/wcag_auditor/src/core/dates.mjs
+scripts/wcag_auditor/src/core/dependencies.mjs
+scripts/wcag_auditor/src/core/errors.mjs
+scripts/wcag_auditor/src/core/filesystem.mjs
+scripts/wcag_auditor/src/core/gate.mjs
+scripts/wcag_auditor/src/core/hash.mjs
+scripts/wcag_auditor/src/core/json.mjs
+scripts/wcag_auditor/src/core/path-policy.mjs
+scripts/wcag_auditor/src/core/result.mjs
+scripts/wcag_auditor/src/core/rules.mjs
+scripts/wcag_auditor/src/core/runner.mjs
+scripts/wcag_auditor/src/core/suppressions.mjs
+scripts/wcag_auditor/src/core/web-server.mjs
+scripts/wcag_auditor/src/index.mjs
+scripts/wcag_auditor/src/reporters/console.mjs
+scripts/wcag_auditor/src/reporters/html.mjs
+scripts/wcag_auditor/src/reporters/index.mjs
+scripts/wcag_auditor/src/reporters/json.mjs
+scripts/wcag_auditor/src/reporters/junit.mjs
+scripts/wcag_auditor/src/reporters/markdown.mjs
+scripts/wcag_auditor/src/reporters/sarif.mjs
+scripts/wcag_auditor/src/schemas/config.schema.json
+scripts/wcag_auditor/src/schemas/evidence.schema.json
+scripts/wcag_auditor/src/schemas/native-evidence.schema.json
+scripts/wcag_auditor/src/schemas/run.schema.json
+scripts/wcag_auditor/tests/adapters.test.mjs
+scripts/wcag_auditor/tests/core.test.mjs
+scripts/wcag_auditor/tests/fixtures/evidence-producer.mjs
+scripts/wcag_auditor/tests/fixtures/http-server.mjs
+scripts/wcag_auditor/tests/runner-reporters.test.mjs
+scripts/wcag_auditor/tests/types/consumer.ts
+scripts/wcag_auditor/tests/types/tsconfig.json
+scripts/wcag_auditor/types/adapters.d.ts
+scripts/wcag_auditor/types/index.d.ts
+scripts/wcag_auditor/types/reporters.d.ts
+scripts/wcag_auditor/wcag-auditor.mjs
+scripts/wcag_runtime_evidence.py
+skills/tailscale-manager/SKILL.md
+src-tauri/Cargo.lock
+src-tauri/Cargo.toml
+src-tauri/build.rs
+src-tauri/capabilities/default.json
+src-tauri/icons/128x128.png
+src-tauri/icons/128x128@2x.png
+src-tauri/icons/32x32.png
+src-tauri/icons/64x64.png
+src-tauri/icons/Square107x107Logo.png
+src-tauri/icons/Square142x142Logo.png
+src-tauri/icons/Square150x150Logo.png
+src-tauri/icons/Square284x284Logo.png
+src-tauri/icons/Square30x30Logo.png
+src-tauri/icons/Square310x310Logo.png
+src-tauri/icons/Square44x44Logo.png
+src-tauri/icons/Square71x71Logo.png
+src-tauri/icons/Square89x89Logo.png
+src-tauri/icons/StoreLogo.png
+src-tauri/icons/icon.icns
+src-tauri/icons/icon.ico
+src-tauri/icons/icon.png
+src-tauri/icons/icon.svg
+src-tauri/icons/tray-attention.png
+src-tauri/icons/tray-attention.svg
+src-tauri/icons/tray-off.png
+src-tauri/icons/tray-off.svg
+src-tauri/icons/tray-on.png
+src-tauri/icons/tray-on.svg
+src-tauri/icons/tray-template-off.png
+src-tauri/icons/tray-template-off.svg
+src-tauri/icons/tray-template.png
+src-tauri/icons/tray-template.svg
+src-tauri/src/accounts.rs
+src-tauri/src/commands.rs
+src-tauri/src/credentials.rs
+src-tauri/src/debug_logger.rs
+src-tauri/src/diagnostics.rs
+src-tauri/src/events.rs
+src-tauri/src/insights.rs
+src-tauri/src/lib.rs
+src-tauri/src/localapi.rs
+src-tauri/src/main.rs
+src-tauri/src/mcp_server.rs
+src-tauri/src/monitor.rs
+src-tauri/src/settings.rs
+src-tauri/src/tailscale.rs
+src-tauri/src/tray.rs
+src-tauri/src/tsapi.rs
+src-tauri/src/updater.rs
+src-tauri/tauri.conf.json
+src/App.svelte
+src/lib/collections.ts
+src/lib/format.test.ts
+src/lib/format.ts
+src/lib/mock.ts
+src/lib/nav.ts
+src/lib/state/app.svelte.ts
+src/lib/state/toast.svelte.ts
+src/lib/tauriApi.ts
+src/lib/types.ts
+src/lib/ui/AccountSwitcher.svelte
+src/lib/ui/AppSettingsCard.svelte
+src/lib/ui/BrandMark.svelte
+src/lib/ui/CommandPalette.svelte
+src/lib/ui/CopyButton.svelte
+src/lib/ui/DebugConsole.svelte
+src/lib/ui/Dialog.svelte
+src/lib/ui/Menu.svelte
+src/lib/ui/PageHeader.svelte
+src/lib/ui/SetupCheck.svelte
+src/lib/ui/Toasts.svelte
+src/lib/ui/Toggle.svelte
+src/lib/views/Accounts.svelte
+src/lib/views/Agents.svelte
+src/lib/views/Devices.svelte
+src/lib/views/ExitNodes.svelte
+src/lib/views/Network.svelte
+src/lib/views/Overview.svelte
+src/lib/views/Settings.svelte
+src/lib/views/Updates.svelte
+src/main.ts
+src/styles/base.css
+src/styles/components.css
+src/styles/index.css
+src/styles/layout.css
+src/styles/tokens.css
+src/styles/utilities.css
+src/vite-env.d.ts
+svelte.config.js
+tsconfig.json
+vite.config.ts
+vitest.config.ts
+wcag-auditor.automated.config.mjs
+wcag-auditor.config.mjs
+wcag-auditor.static.config.mjs
+
+# Summary
+files:    198
+size:     1605797 bytes
+excluded: 0 (build output, dependencies, MEMORY.md, .git)
+
+# Largest 10 files
+    140844  src-tauri/Cargo.lock
+    108384  docs/images/accounts-dark.png
+    108326  docs/images/overview-light.png
+    107836  docs/images/devices-dark.png
+     81045  src-tauri/src/localapi.rs
+     64637  src-tauri/icons/icon.icns
+     56573  package-lock.json
+     54929  src-tauri/src/tsapi.rs
+     41152  src-tauri/src/tailscale.rs
+     27742  scripts/wcag_auditor/src/core/config.mjs
+
+RESULT: OK (no secret-looking or oversized files)

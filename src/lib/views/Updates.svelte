@@ -1,0 +1,92 @@
+<!-- ./src/lib/views/Updates.svelte -->
+<script lang="ts">
+  import { onMount } from 'svelte';
+  import { Download, RefreshCw } from '@lucide/svelte';
+  import { toasts } from '../state/toast.svelte';
+  import { checkUpdate, errorMessage, openUrl, upgradeTailscale } from '../tauriApi';
+  import type { UpdateCheckResult } from '../types';
+  import Dialog from '../ui/Dialog.svelte';
+  import AppUpdateCard from '../ui/AppUpdateCard.svelte';
+  import PageHeader from '../ui/PageHeader.svelte';
+  import SetupCheck from '../ui/SetupCheck.svelte';
+
+  let info = $state<UpdateCheckResult | null>(null);
+  let checking = $state(false);
+  let upgrading = $state(false);
+  let confirmOpen = $state(false);
+
+  async function check() {
+    checking = true;
+    try {
+      info = await checkUpdate();
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    } finally {
+      checking = false;
+    }
+  }
+
+  async function upgrade() {
+    upgrading = true;
+    try {
+      await upgradeTailscale();
+      confirmOpen = false;
+      toasts.success('Tailscale upgraded');
+      await check();
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    } finally {
+      upgrading = false;
+    }
+  }
+
+  onMount(check);
+</script>
+
+<div class="page">
+  <PageHeader title="Updates" subtitle="Tailscale Manager itself, and the Tailscale client on this device." />
+
+  <AppUpdateCard />
+
+  <div class="section-head"><h2>Tailscale client</h2><button class="btn sm" onclick={check} disabled={checking}><RefreshCw size={14} /> {checking ? 'Checking…' : 'Check now'}</button></div>
+  <p class="hint">Checked against your system's package manager. Updating needs administrator approval.</p>
+
+  {#if info && !info.is_installed}
+    <div class="banner warn" role="status">
+      <div class="grow"><strong>Tailscale isn't installed.</strong> <span class="muted">Install it to use this app.</span></div>
+      <button class="btn sm primary" onclick={() => openUrl('https://tailscale.com/download')}>Download</button>
+    </div>
+  {:else if info?.update_available}
+    <div class="banner info" role="status">
+      <div class="grow"><strong>Update available.</strong> <span class="muted">{info.installed_version} → {info.candidate_version}</span></div>
+      <button class="btn sm primary" onclick={() => (confirmOpen = true)}><Download size={14} /> Update</button>
+    </div>
+  {:else if info}
+    <div class="banner" role="status"><div class="grow"><strong>Up to date.</strong> <span class="muted">No newer version found in your package sources.</span></div></div>
+  {/if}
+
+  <SetupCheck />
+
+  <section class="card" aria-label="Version details">
+    <div class="card-head"><h2>Version</h2></div>
+    <div class="card-body">
+      <dl class="kv">
+        <dt>Installed</dt><dd class="mono">{info?.installed_version ?? '–'}</dd>
+        <dt>Available</dt><dd class="mono">{info?.candidate_version ?? '–'}</dd>
+        <dt>Package manager</dt><dd class="muted">APT (Linux) · Homebrew (macOS) · winget (Windows)</dd>
+      </dl>
+    </div>
+  </section>
+</div>
+
+<p class="hint page-foot">
+  Tailscale Manager is an unofficial app for managing Tailscale. It is not affiliated with, or endorsed by, Tailscale Inc. “Tailscale” is a trademark of Tailscale Inc.
+</p>
+
+<Dialog open={confirmOpen} title="Update Tailscale?" description="Your system will ask for administrator approval. The connection may drop briefly." onclose={() => (confirmOpen = false)}>
+  <span class="muted">{info?.installed_version} → {info?.candidate_version}</span>
+  {#snippet footer()}
+    <button class="btn" onclick={() => (confirmOpen = false)}>Cancel</button>
+    <button class="btn primary" onclick={upgrade} disabled={upgrading}>{upgrading ? 'Updating…' : 'Update'}</button>
+  {/snippet}
+</Dialog>

@@ -1,0 +1,62 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
+adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+Nothing yet. Changes after 1.0.0 are listed here until the next release.
+
+## [1.0.0] - Unreleased
+
+First public release. Not yet tagged. Hands-on verification so far was done on Linux only, and
+even there much interactive behaviour has not been exercised by hand; macOS and Windows builds
+come from CI and are untested on real hardware (see [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)).
+
+### Added
+
+- Desktop application for Linux, macOS (13 or newer) and Windows built with Tauri v2, Rust and Svelte 5. It drives the official `tailscale` CLI; it is unofficial and not affiliated with Tailscale Inc.
+- **Overview** page: devices online, direct versus relayed paths, exit node, key expiry, health warnings and the busiest connections.
+- **Devices** page: sortable, searchable table with connection path, DERP relay, traffic, last handshake and key expiry; per-device details; latency ping; Taildrop send (including drag and drop onto the window) and **Receive files** (moves the Taildrop inbox into Downloads, renaming on conflicts); copy IP or MagicDNS name; forget device.
+- **Exit nodes** page: use or stop an exit node, **Suggest best node** (Tailscale's own recommendation), location, and the local-network access toggle.
+- **Settings** page: toggles that read the live preferences and apply immediately with `tailscale set` (DNS, subnet routes, shields up, SSH, exit-node advertising, web client, auto-update, hostname); Serve, Funnel and Tailnet Lock status.
+- **Network** page: UDP, IPv4, IPv6 and NAT diagnostics from `tailscale netcheck`, and relay latency with region names read from the live DERP map.
+- **Multiple accounts**: list, switch, add (browser sign-in without signing out of the current account), rename, remove and sign out. The Devices page can show all accounts side by side; inactive accounts appear from clearly labelled snapshots that include their age.
+- **Live view of other accounts** (optional): with a read-only credential you create yourself (a Tailscale API access token, or an OAuth client with the `devices:core:read` scope), an inactive account's devices are read through the Tailscale API and shown as "via API". The credential is stored only in the operating system's keychain; `accounts.json` records an on/off flag. Needs a running keychain provider (on Linux, a Secret Service such as GNOME Keyring or KeePassXC).
+- **Setup check** that explains in plain language whether the Tailscale CLI is installed and recent enough (1.60.0 or newer recommended), the daemon is reachable, you may control it, the device is signed in, you are the operator (Linux), the MCP port is free and the keychain is available. Shown on the Overview page when Tailscale is unreachable and on the Updates page.
+- **In-app updates** for Tailscale Manager itself: a signed release manifest is checked at startup and about twice a day (switchable), one desktop notification per version, an attention dot on the Updates page and a tray entry. **Download and install** shows progress, verifies the package against the update key built into the app (each signature bound to its version, so an old build cannot be passed off as a new one), then **Restart and update**. You can skip a version. Installs that cannot replace themselves (a `.deb` / `.rpm` without a matching package in the release, a disk image, a development build) say so and link to the release page. After an update the window reopens even when the app starts in the tray, with a "What's new" link. Release notes come from this changelog. See [docs/RELEASING.md](docs/RELEASING.md).
+- **Updates** page: Tailscale version check and upgrade through apt, Homebrew or winget. Operator permission grant for Linux and shortcuts to the Tailscale admin console are available from the Accounts and Devices pages.
+- **System tray** with a status-aware icon (connected, off, needs attention), a tooltip, and a menu with a status line, Open, Connect or Disconnect, Stop using exit node, a Switch account submenu and Quit. The macOS tray uses monochrome template images.
+- **Desktop notifications** for key expiry, Tailscale connecting or disconnecting, the exit node going offline, and (off by default) devices coming online or going offline, each configurable, with a test button.
+- **"This app" settings** stored in `settings.json`: launch at login, start in the tray when launched at login, close to tray (off by default). Single-instance enforcement (a second launch focuses the running window) and window position and size persistence.
+- **Shared status monitor** in the backend: a single poller feeds the window, tray and notifications (faster while the window is visible, slower in the tray). On Linux it reads status, preferences and profiles directly from the daemon's LocalAPI socket (read-only) and wakes immediately on daemon changes through the IPN bus; the CLI is the fallback everywhere. Connection paths, key-expiry state and warnings are derived in Rust.
+- **Command palette** (`Ctrl/Cmd K`) to jump to a page or run common actions; keyboard shortcuts `Ctrl/Cmd 1-8` for pages, `/` to search devices and `Ctrl/Cmd backtick` for the debug console.
+- **Embedded MCP server** on `127.0.0.1:46382/mcp` (JSON-RPC over HTTP) with read tools (`get_status`, `list_peers`, `list_accounts`, `run_netcheck`, `get_logs`) and write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`), plus `GET /api/status` and `GET /api/peers`. An in-app tool tester runs requests in process without the token. The same tools are available headless over stdio with `tailscale-manager --mcp-stdio` (no window, no token; not usable from a Windows release build).
+- **Debug console** backed by a 500-entry in-memory ring buffer, streamed live to the interface.
+- Light and dark themes that follow the operating system, with a manual override, implemented without `light-dark()` so older web views work.
+- Browser-only preview (`npm run dev`) with a fictional tailnet, for UI work without Tailscale.
+- Linux installer script for source builds (`scripts/install-linux.sh`, with `--prefix`, `--dry-run` and `--uninstall`).
+- Quality tooling: `npm run check` (design-token consistency plus `svelte-check`), `npm test` (vitest for presentation helpers), Rust unit tests, an accessibility audit (`npm run wcag:static`, `wcag:automated`, `wcag:audit`).
+- GitHub Actions: frontend checks, Rust clippy and tests on Linux, macOS and Windows, a dependency audit (npm and RustSec), and on version tags release bundles for Linux (x64, arm64), macOS (universal) and Windows (x64, arm64) with a published SHA256SUMS file.
+
+### Security
+
+- The MCP server binds to loopback only, requires a 256-bit bearer token (constant-time comparison, token file created owner-only), rejects any request with an `Origin` header and any non-loopback `Host` header, and sends no CORS headers.
+- CLI arguments are validated before use (`validate_target`, `validate_charset`) and refuse option-like values. Arguments passed to elevation helpers (`pkexec`, `osascript`, UAC through PowerShell) are checked against an allow-list rather than escaped. The updater elevates fixed command strings only.
+- Auth keys are masked in the debug log. Account passwords are never handled; sign-in happens in the browser.
+- API credentials are stored only in the OS keychain, sent only to `https://api.tailscale.com` in an `Authorization` header or the OAuth token request, never put in URLs, and redacted from `Debug` output and error text.
+- The LocalAPI client is read-only and uses the daemon's local socket.
+- The web view has only the `core:event:default` capability, opens external links through an https-only command, and runs under a Content-Security-Policy without `unsafe-inline` for styles.
+
+### Known limitations
+
+- Only Linux has been tested, and much of the interactive behaviour (tray, notifications, drag and drop, account switching against a real multi-account setup, the API live view) has not been exercised by hand. macOS and Windows are untested.
+- `tailscale switch` (used for multiple accounts) is an alpha feature of the Tailscale CLI and may change.
+- Tailscale connects one account at a time. Inactive accounts show snapshots, or API-read devices if you enable the live view; the local daemon cannot provide live data for them.
+- The LocalAPI fast path is designed for Linux: it needs the daemon's Unix socket at `TS_SOCKET` or a standard path; on Windows, and wherever the socket is not found, the CLI is used.
+- Release builds are unsigned (macOS Gatekeeper and Windows SmartScreen will warn).
+
+[Unreleased]: https://github.com/imyourboyroy/tailscale-manager/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/imyourboyroy/tailscale-manager/releases/tag/v1.0.0
