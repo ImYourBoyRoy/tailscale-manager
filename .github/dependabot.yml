@@ -6,6 +6,11 @@ updates:
       interval: "weekly"
     labels:
       - "dependencies"
+    ignore:
+      # svelte-check supports TypeScript 5 and 6 only (its JS API is gone in 7).
+      # Drop this rule once svelte-check declares TypeScript 7 support.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     groups:
       npm-minor-and-patch:
         update-types:
