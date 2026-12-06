@@ -65,6 +65,6 @@ For the browser-only preview, `npm run dev` with `?view=updates&appupdate=availa
 
 ## What is not verified yet
 
-- Verified on the `v1.0.0` draft (2026-12-06): CI signing with an empty key password, all six platform builds, `latest.json` with every platform key including universal macOS, arm64 and the `-deb` / `-rpm` entries, the link rewrite and manifest check, and the checksums. Not yet verified: that a published `latest.json` is served at the `releases/latest/download` URL to an installed app.
+- Verified on the `v1.0.0` draft (2026-12-06): CI signing with an empty key password, all six platform builds, `latest.json` with every platform key including universal macOS, arm64 and the `-deb` / `-rpm` entries, the link rewrite and manifest check, and the checksums. After publishing, `releases/latest/download/latest.json` served the manifest without a login (it took a few seconds to start working) and every platform download link returned 200. Not yet verified: an installed app actually updating from it.
 - An actual in-place install on any OS. The download, signature and version checks are tested; replacing the AppImage, the macOS bundle or running the Windows installer is not, and the relaunch (including with the single-instance plugin) has not been observed.
 - Installing a `.deb` / `.rpm` through the system administrator prompt.
