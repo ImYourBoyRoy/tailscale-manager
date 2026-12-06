@@ -9,11 +9,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 Nothing yet. Changes after 1.0.0 are listed here until the next release.
 
-## [1.0.0] - Unreleased
+## [1.0.0] - 2026-12-06
 
-First public release. Not yet tagged. Hands-on verification so far was done on Linux only, and
-even there much interactive behaviour has not been exercised by hand; macOS and Windows builds
-come from CI and are untested on real hardware (see [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)).
+First public release. Hands-on testing so far was done on Linux only, and even there much
+interactive behaviour has not been exercised by hand; the macOS and Windows builds come from CI and
+are untested on real hardware (see [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)). Installers are
+not code-signed, so macOS Gatekeeper and Windows SmartScreen will warn on first launch.
 
 ### Added
 
