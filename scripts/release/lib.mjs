@@ -78,3 +78,30 @@ export function manifestProblems(manifest, { version, repo, tag, assets }) {
   }
   return problems;
 }
+
+/**
+ * tauri-action fills a draft release's manifest with GitHub API links
+ * (`api.github.com/repos/.../releases/assets/<id>`), which an installed app cannot download. This
+ * rewrites each such link to the public download URL of the same asset, matching by asset id.
+ * `assets` is `[{ apiUrl, name }]` as printed by `gh release view --json assets`. Links already
+ * under this release's download prefix are kept. Returns the new manifest and any links it could
+ * not map; the input is not modified.
+ */
+export function finalizeManifest(manifest, assets, { repo, tag }) {
+  const prefix = `https://github.com/${repo}/releases/download/${tag}/`;
+  const nameById = new Map();
+  for (const a of assets) {
+    const id = /\/assets\/(\d+)$/.exec(a.apiUrl ?? '')?.[1];
+    if (id) nameById.set(id, a.name);
+  }
+  const out = structuredClone(manifest);
+  const problems = [];
+  for (const [key, entry] of Object.entries(out.platforms ?? {})) {
+    if (!entry.url || entry.url.startsWith(prefix)) continue;
+    const id = /\/releases\/assets\/(\d+)(?:$|\?)/.exec(entry.url)?.[1];
+    const name = id ? nameById.get(id) : undefined;
+    if (!name) problems.push(`${key}: cannot map ${entry.url} to an asset of this release`);
+    else entry.url = prefix + encodeURIComponent(name);
+  }
+  return { manifest: out, problems };
+}

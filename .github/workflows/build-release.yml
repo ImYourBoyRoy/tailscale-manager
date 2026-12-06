@@ -188,32 +188,39 @@ jobs:
           updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
 
-  # Fails the run (while the release is still a draft) if the updater manifest is incomplete or wrong,
-  # so a broken manifest is never published. Publishing the draft is what rolls the update out.
+  # tauri-action fills a draft release's latest.json with GitHub API links that an installed app
+  # cannot download. This job rewrites them to public download URLs, then fails the run (while the
+  # release is still a draft) if the manifest is incomplete or wrong, so a broken manifest is never
+  # published. Publishing the draft is what rolls the update out. Needs write access: a read-only
+  # token cannot see draft releases.
   updater-manifest:
     name: Updater manifest
     needs: release
     runs-on: ubuntu-26.04
     permissions:
-      contents: read
+      contents: write
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: 26
-      - name: Verify latest.json
+      - name: Finalize and verify latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern latest.json
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > assets.txt
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets > assets.json
+          node -e 'for (const a of JSON.parse(require("fs").readFileSync("assets.json","utf8")).assets) console.log(a.name)' > assets.txt
+          node scripts/release/finalize-manifest.mjs latest.json --assets assets.json --tag "$TAG" --repo "$GITHUB_REPOSITORY"
           node scripts/release/check-manifest.mjs latest.json --tag "$TAG" --repo "$GITHUB_REPOSITORY" --assets assets.txt
+          gh release upload "$TAG" latest.json --repo "$GITHUB_REPOSITORY" --clobber
 
-  # Publishes checksums for every artifact once all platform jobs have uploaded theirs.
+  # Publishes checksums for every artifact once all platform jobs have uploaded theirs and the manifest
+  # is final (so the checksum of latest.json is the one that gets served).
   checksums:
     name: Release checksums
-    needs: release
+    needs: [release, updater-manifest]
     runs-on: ubuntu-26.04
     permissions:
       contents: write

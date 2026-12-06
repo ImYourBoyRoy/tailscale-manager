@@ -1,6 +1,6 @@
 // scripts/release/lib.test.mjs
 import { describe, expect, it } from 'vitest';
-import { PLATFORMS, cargoVersion, extractNotes, lockVersion, manifestProblems, signedVersion, versionProblems } from './lib.mjs';
+import { PLATFORMS, cargoVersion, extractNotes, finalizeManifest, lockVersion, manifestProblems, signedVersion, versionProblems } from './lib.mjs';
 
 const sig = (version) =>
   Buffer.from(`untrusted comment: signature from tauri secret key\nRUQ...\ntrusted comment: timestamp:1\tfile:app.AppImage\tversion:${version}\nabc==\n`).toString('base64');
@@ -64,5 +64,45 @@ describe('updater manifest', () => {
     const m = { ...good(), version: '1.0.0', notes: ' ' };
     expect(manifestProblems(m, opts).join('\n')).toMatch(/expected 1.1.0/);
     expect(manifestProblems(m, opts).join('\n')).toMatch(/no release notes/);
+  });
+});
+
+describe('finalizing a draft manifest', () => {
+  const opts = { repo: 'o/r', tag: 'v1.1.0' };
+  const api = (id) => `https://api.github.com/repos/O/r/releases/assets/${id}`;
+  const draft = () => ({
+    version: '1.1.0',
+    notes: 'n',
+    platforms: {
+      'linux-x86_64': { url: api(11), signature: 'a' },
+      'darwin-aarch64': { url: api(22), signature: 'b' },
+      'darwin-x86_64': { url: api(22), signature: 'b' },
+    },
+  });
+  const assets = [
+    { apiUrl: api(11), name: 'App_1.1.0_amd64.AppImage' },
+    { apiUrl: api(22), name: 'App_1.1.0_universal.app.tar.gz' },
+  ];
+  it('swaps API links for public download links, matching by asset id', () => {
+    const { manifest, problems } = finalizeManifest(draft(), assets, opts);
+    expect(problems).toEqual([]);
+    expect(manifest.platforms['linux-x86_64'].url).toBe('https://github.com/o/r/releases/download/v1.1.0/App_1.1.0_amd64.AppImage');
+    expect(manifest.platforms['darwin-aarch64'].url).toBe(manifest.platforms['darwin-x86_64'].url);
+    expect(manifest.platforms['linux-x86_64'].signature).toBe('a');
+  });
+  it('does not change its input and leaves public links alone', () => {
+    const input = draft();
+    finalizeManifest(input, assets, opts);
+    expect(input.platforms['linux-x86_64'].url).toBe(api(11));
+    const done = finalizeManifest(finalizeManifest(draft(), assets, opts).manifest, assets, opts);
+    expect(done.problems).toEqual([]);
+  });
+  it('reports a link it cannot map instead of guessing', () => {
+    const m = draft();
+    m.platforms['linux-x86_64'].url = api(99);
+    m.platforms['darwin-x86_64'].url = 'https://elsewhere.example/app.bin';
+    const { problems } = finalizeManifest(m, assets, opts);
+    expect(problems).toHaveLength(2);
+    expect(problems.join('\n')).toMatch(/linux-x86_64: cannot map/);
   });
 });
