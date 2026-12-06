@@ -65,6 +65,6 @@ For the browser-only preview, `npm run dev` with `?view=updates&appupdate=availa
 
 ## What is not verified yet
 
-- The whole pipeline: signing in CI, `tauri-action`'s `latest.json` (platform keys for the universal macOS build and for arm64, and whether it publishes `linux-*-deb` / `-rpm` entries), and the manifest check job.
+- Verified on the `v1.0.0` draft (2026-12-06): CI signing with an empty key password, all six platform builds, `latest.json` with every platform key including universal macOS, arm64 and the `-deb` / `-rpm` entries, the link rewrite and manifest check, and the checksums. Not yet verified: that a published `latest.json` is served at the `releases/latest/download` URL to an installed app.
 - An actual in-place install on any OS. The download, signature and version checks are tested; replacing the AppImage, the macOS bundle or running the Windows installer is not, and the relaunch (including with the single-instance plugin) has not been observed.
 - Installing a `.deb` / `.rpm` through the system administrator prompt.
