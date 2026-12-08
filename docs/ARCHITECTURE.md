@@ -39,6 +39,10 @@ Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | `tray.rs` | Status-aware tray / menu-bar icon (on, off, attention), tooltip, and a menu rebuilt only when its content changes: status line, Open, Connect or Disconnect, Stop using exit node, Switch account submenu, Quit. |
 | `accounts.rs` | Multi-account support: parses `tailscale switch --list`, friendly labels, per-account `api_enabled` flag, and per-account device snapshots (`source` is local or `api`) in `accounts.json` (`AccountStore`). |
 | `tsapi.rs` | Client for the Tailscale control-plane API (`https://api.tailscale.com`, read-only device listing) with API-token and OAuth-client authentication; redacted `Debug`, fixed error text, no redirects. |
+| `tsadmin.rs` | Write-capable Tailscale API client, separate from `tsapi.rs` (which stays read-only) but reusing its HTTP plumbing and OAuth token cache: devices, routes, policy (HuJSON, ETag, validate, `If-Match` write), device actions, auth keys, scope check. Errors name the OAuth scope that is missing; server text is sanitized (key-like words redacted, length capped). |
+| `admin_logic.rs` | Pure rules with unit tests: capabilities (`Cap`, `AdminSettings` normalisation), route-approval planning (subset of advertised, union with enabled, never revokes), ETag handling, policy size limit, line diff, backup naming and pruning, auth-key request validation, text sanitising. |
+| `admin_store.rs` | Disk side of the admin layer: one pending policy proposal per account (`policy-pending.json`, owner-only, atomic) and owner-only policy backups (`policy-backups/`, verified by reading back, last 20 kept); data-dir discovery for the headless MCP process. |
+| `admin.rs` | `AdminHub` (all operations, used by IPC commands only) and `AgentAdmin` (the narrow agent-safe wrapper held by `McpState`). Checks the capability first, then fetches the credential from the keychain, then calls `tsadmin.rs`. A source-scan test fails if `mcp_server.rs` references a UI-only operation. |
 | `credentials.rs` | `CredentialStore` over the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service through a pure-Rust client). Blocking calls; callers use `spawn_blocking`. |
 | `diagnostics.rs` | Setup check: CLI present and recent enough (1.60.0 recommended), daemon reachable, permission to control it, sign-in state, operator, MCP port, keychain availability. |
 | `mcp_server.rs` | Embedded axum HTTP server on `127.0.0.1:46382`, auth guard (bearer token, `Origin` and `Host` checks), JSON-RPC dispatch, tool definitions, token creation, `write_private_file`, and the stdio transport. |
@@ -125,7 +129,7 @@ snapshot with `source = "api"`, which the Devices and Accounts pages label "via 
 
 ## IPC commands
 
-Generated from the `#[tauri::command]` functions in `src-tauri/src/commands.rs` (40 commands, all
+Generated from the `#[tauri::command]` functions in `src-tauri/src/commands.rs` (59 commands, all
 registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes arguments in camelCase
 (`filePath`); Tauri maps them to the snake_case parameters below. Fallible commands return
 `Result<T, String>`; the error string is shown to the user.
@@ -179,6 +183,26 @@ registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes argum
 | `get_mcp_info` | none | `McpInfo` (endpoint, port, token, listening, error) | What the AI agents page shows. |
 | `mcp_local_call` | `method`, `params?` | JSON-RPC response | Runs a JSON-RPC request in process for the tool tester (no HTTP, no token). |
 
+Admin layer commands (all in `commands.rs`; each refuses before any network call when its capability is off):
+
+| Command | Arguments | Returns | What it does |
+| --- | --- | --- | --- |
+| `get_admin_settings` | none | map account key to flags | Credential present and the four capability flags per account. |
+| `get_admin_scopes` | none | `ScopeRow[]` | OAuth scopes per capability (the UI renders them from here). |
+| `set_admin_credential` | `key`, `input` | `AdminCheck` | Checks a credential (API token or OAuth client), saves it to the keychain, flags it on with every capability off. |
+| `remove_admin_credential` | `key` | none | Deletes the keychain item, clears flags and a pending proposal. |
+| `set_admin_capabilities` | `key`, `caps` | `AdminSettings` | Normalised in Rust: no credential means all off, no "read" means no write capability. |
+| `check_admin_access` | `key` | `AdminCheck` | Tries the reads for real; compares write scopes with an OAuth client's reported scopes. |
+| `admin_list_devices` | `key` | `DevicesResult` | Devices with advertised, enabled and pending routes. |
+| `admin_approve_routes` | `key`, `device`, `routes` | `RouteApproval` | Approves routes the device currently advertises (subset enforced live). |
+| `admin_get_policy`, `admin_validate_policy` | `key` (, `policy`) | `PolicyView`, `ValidationView` | Reads the policy with its ETag; validates text with Tailscale. |
+| `admin_get_pending`, `admin_pending_accounts` | `key`; none | `PendingView`; keys | The pending proposal with diff and stale flag; accounts that have one. |
+| `admin_reject_pending` | `key`, `id` | none | Discards the proposal. |
+| `admin_apply_pending` | `key`, `id` | `ApplyResult` | Re-reads, refuses if the ETag moved, backs up, writes with `If-Match`. |
+| `admin_authorize_device`, `admin_expire_device`, `admin_delete_device` | `key`, `nodeId` | none | Window-only device actions (the UI asks for confirmation first). |
+| `admin_set_device_tags` | `key`, `nodeId`, `tags` | none | Replaces a device's tags. |
+| `admin_create_auth_key` | `key`, `request` | `AuthKeyCreated` | One-day single-use default, up to 90 days; the key is returned once, never stored or logged. |
+
 To regenerate this list after a change:
 
 ```bash
@@ -194,6 +218,7 @@ grep -A2 '#\[tauri::command\]' src-tauri/src/commands.rs | grep -E 'fn [a-z_]+'
   release build, which has no console, use the HTTP endpoint instead.
 - Read-only tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
 - Write tools: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`.
+- Admin tools (only when admin access is switched on for an account; refused before any network call otherwise): `list_admin_devices`, `get_policy`, `validate_policy` (read-only) and `approve_routes`, `propose_policy` (change state). `propose_policy` files a pending change; only the window can apply it.
 - `tools/list` is the single source of the tool list. Every entry carries the standard `annotations.readOnlyHint`; the AI agents page reads it instead of keeping its own copy.
 - `agent_tools.rs` holds the pure rules (no I/O): which settings `set_prefs` may change (an allow-list), CIDR validation, merging requested subnet routes with an existing exit-node offer (`--advertise-routes` replaces the whole list), the read-back comparison, and the presentation of preferences and routes. `mcp_server.rs` only runs the CLI calls around them.
 
@@ -206,6 +231,7 @@ grep -A2 '#\[tauri::command\]' src-tauri/src/commands.rs | grep -E 'fn [a-z_]+'
 | `app-update` | Rust to web view | `AppUpdateState` | Every change of this app's update state (checking, available, download progress, ready, failed). |
 | `navigate` | Rust to web view | page id | The tray's update entry opens the Updates page. |
 | `debug-log-event` | Rust to web view | `LogEntry` | Live Debug console. |
+| `admin-pending` | Rust to web view | none | A policy proposal was filed or cleared; the Policy page and nav dot re-read it (they also poll every 10 s, because the proposing MCP process may be headless). |
 | `tauri://drag-drop` | Tauri core to web view | `{ paths: string[] }` | Dropping files on the Devices page starts a Taildrop send. |
 
 `tauriApi.ts` subscribes to these events. The web view is granted `core:event:allow-listen` and `allow-unlisten` only; the updater plugin is used from Rust and exposes nothing to the window.
@@ -221,7 +247,10 @@ identifier `com.imyourboyroy.tailscale-manager` (on Linux, `~/.config/...` and `
 | `<config dir>/settings.json` | App settings: launch at login, start minimised, close to tray, notification toggles, automatic update checks | Owner-only, atomic write. No secrets. |
 | `<config dir>/app-update.json` | The version the user skipped and the version already announced by notification | Owner-only, atomic write. No secrets. |
 | `<config dir>/update-marker.json` | Written just before an update installs (from and to versions), read and deleted on the next start | Short-lived; a failed install leaves nothing behind. |
+| `<data dir>/policy-pending.json` | At most one pending policy proposal per account (text, diff base ETag, note, id). Written by the MCP process, read by the window. | Owner-only, atomic write. Contains policy text, no secrets. |
+| `<data dir>/policy-backups/<account>-<UTC time>.hujson` | The policy as it was just before each apply | Directory `0700`, files `0600`, read back after writing, last 20 per account kept. Written before the policy is sent; a failed backup aborts the apply. |
 | `<data dir>/accounts.json` | Account labels, an `api_enabled` flag per account, and per-account device snapshots (local or via API) | Owner-only; written to a temporary file and renamed so a crash cannot leave a half-written store. Device names and addresses of your own tailnets only; no keys, tokens or passwords. |
+| OS keychain item `admin-access\|<account key>` | The optional write-capable admin credential per account (distinct from the live-view one) | Managed by the OS keychain, never a file; never logged, serialized or returned over IPC or MCP. Capability flags (not secrets) are in `accounts.json`. |
 | OS keychain item | The optional API credential per account (service `com.imyourboyroy.tailscale-manager`, user = the account key) | Managed by the OS keychain, never a file. Created only when you enable the live view; removed when you turn it off. |
 | Window state | Window position and size (window-state plugin) | Written by the plugin to the app config directory; format and exact path not inspected in this review. |
 | Login item | OS autostart entry (autostart plugin) | Created only when "launch at login" is enabled: XDG autostart on Linux, LaunchAgent on macOS, registry run key on Windows (expected; untested). |

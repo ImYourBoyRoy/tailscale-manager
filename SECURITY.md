@@ -117,8 +117,20 @@ design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | MCP bearer token | `<config dir>/com.imyourboyroy.tailscale-manager/mcp-token` | Owner-only file on Linux and macOS. On Windows the file is created without an explicit ACL and inherits the permissions of your profile directory. |
 | App settings (launch at login, close to tray, notification toggles) | `<config dir>/com.imyourboyroy.tailscale-manager/settings.json` | Owner-only, written atomically. No secrets. |
 | Account labels, live-view on/off flag, and per-account device snapshots (local or read through the API) | `<data dir>/com.imyourboyroy.tailscale-manager/accounts.json` | Owner-only, written atomically. Holds device names and addresses of your own tailnets. Never keys, tokens or passwords. |
+| Optional admin credential (write-capable) and its capability flags | Keychain entry `admin-access\|<account key>`; flags in `accounts.json` | The credential is never a file. Flags are not secrets. |
+| Pending policy proposal and policy backups | `<data dir>/.../policy-pending.json`, `policy-backups/` | Owner-only; contain policy text. Last 20 backups per account kept. |
 | Theme, last page, sidebar state | Web view local storage | Not sensitive. |
 | Optional Tailscale API credential (live view) | Operating system keychain / Secret Service | Never a file. Removed from the keychain when you turn the live view off. Removing an account from the app also deletes its keychain item and its stored data in `accounts.json`. A Secret Service provider must be running on Linux; macOS may show a keychain access prompt (untested). |
+
+### Admin access (optional credential class)
+
+Off by default. When you enable it for an account, the app holds a **write-capable** Tailscale credential (an OAuth client or an API access token) in the operating system keychain under its own entry, separate from the read-only live-view credential. It is never written to a file, logged, returned over IPC or MCP, or shown after it is saved, and it is sent only to `https://api.tailscale.com`.
+
+- Four capabilities are switched on separately per account. A disabled capability is refused before the keychain or the network is touched; write capabilities require "read".
+- What the MCP server (and so an AI agent) can do with it: read devices, routes and the policy; validate policy text; approve subnet routes and exit nodes a device **currently advertises** (never revoking anything); and **file a pending policy change**. It has no tool that applies a policy, deletes, expires or authorizes a device, sets tags, or creates an auth key, and a test fails the build if one appears.
+- Applying a policy happens only in the window: it re-reads the policy, refuses if its ETag changed since the proposal, writes an owner-only backup (`policy-backups/` in the data directory, last 20 per account) before writing, and sends `If-Match`. Backups and the pending proposal contain your policy text; they are owner-only files.
+- Anyone holding the MCP bearer token (or able to run `--mcp-stdio` as you) can use the capabilities you enabled, so enable only what you need and prefer an OAuth client limited to those scopes. An API access token acts with your whole user's permissions.
+- Not verified against the real Tailscale API; tested against a local fake server only.
 
 ### Known limitations (accepted or under review)
 

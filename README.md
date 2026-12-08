@@ -25,6 +25,7 @@ All screenshots use a fictional tailnet.
 - **Network**: UDP / IPv4 / IPv6 / NAT diagnostics and relay latency with real region names from the live DERP map.
 - **Multiple accounts**: stay signed in to several Tailscale accounts and switch between them in one click (top-bar menu or the Accounts page). Add an account without signing out of the current one, give accounts friendly names, remove or sign out. Tailscale connects **one account at a time**; Tailscale itself remembers each sign-in, so switching never asks for a password. The Devices page can show **all accounts** side by side: the connected account live, the others from a snapshot taken while they were active (clearly marked, with its age).
 - **Live view of other accounts** (optional): to see another account's devices live without switching to it, you create a **read-only** credential yourself in that account's admin console (an API access token, or an OAuth client with only the `devices:core:read` scope) and paste it in the Accounts page. It is checked against the Tailscale API and stored only in your operating system's keychain; `accounts.json` records just an on/off flag. Without a credential the other accounts keep showing snapshots. This feature has not yet been tested on real hardware.
+- **Admin access** (optional, off by default): manage a tailnet through the Tailscale API, for any signed-in account, connected or not. You give each account its own **write-capable** credential (an OAuth client with only the scopes you need is recommended; an API access token also works) and switch on capabilities one by one: read devices, routes and policy; approve routes; propose policy changes; device management. The credential is separate from the read-only live-view credential and lives only in the OS keychain. The Devices details dialog shows advertised versus approved subnet routes and exit-node routes with an **Approve** button; the **Policy** page shows the access-control policy, validates it against Tailscale, and holds a change proposed by an AI agent as a diff you approve or reject. Authorize, expire, delete and tag devices and create auth keys are available in this window only. None of this has been exercised against the real Tailscale API yet (see [Admin access](#admin-access)).
 - **Updates**: Tailscale Manager updates itself (see [In-app updates](#in-app-updates)); the same page checks the Tailscale client against apt / Homebrew / winget. Operator permission (Linux) and admin-console shortcuts live on the Accounts and Devices pages.
 - **Setup check**: when Tailscale is missing, stopped, signed out, too old or the Linux operator permission is absent, the app says so in plain words with the fix (also under Updates).
 - **Tray / menu bar** with a status-aware icon (connected, off, needs attention), tooltip, and a menu to connect / disconnect, stop the exit node and switch account. Optional launch at login, start in the tray and close to tray (Settings → This app). A second launch just focuses the running window.
@@ -123,7 +124,7 @@ The MCP server can reconfigure your VPN, so it is locked down:
 - `window.open` is not used; links open through an https-only command.
 - **Credentials**: the optional live-view credential lives only in the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service), is sent only to `https://api.tailscale.com` in an `Authorization` header or the OAuth token request, and is never logged or written to a file. Passwords are never handled: sign-in happens in your browser.
 
-Anyone holding the token can use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`), so treat it like a password.
+Anyone holding the token can use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, and, only for accounts where you switched the capability on, `approve_routes` and `propose_policy`), so treat it like a password.
 
 ### Connect Claude Code
 
@@ -141,10 +142,28 @@ claude mcp add tailscale -- tailscale-manager --mcp-stdio
 
 Tools (the list comes from the server itself, so the AI agents page always matches it):
 
-- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
-- Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node` and `set_prefs`.
+- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs`, and, when admin access is enabled for an account, `list_admin_devices`, `get_policy` and `validate_policy`.
+- Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node` and `set_prefs`, plus `approve_routes` and `propose_policy` (admin access, see below).
 
-`set_prefs` changes only a short allow-list on this device: `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes` (the complete list of ranges to advertise; `[]` clears them, and an existing exit-node offer is kept). SSH, the web client, the hostname and update settings are not available to agents. Ranges are validated first (for example `192.168.1.5/24` is refused with the correct network address), the settings are read back afterwards, and anything that did not stick is reported. Offered routes and exit-node status still have to be approved in the Tailscale admin console; the app cannot do that (yet).
+`set_prefs` changes only a short allow-list on this device: `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes` (the complete list of ranges to advertise; `[]` clears them, and an existing exit-node offer is kept). SSH, the web client, the hostname and update settings are not available to agents. Ranges are validated first (for example `192.168.1.5/24` is refused with the correct network address), the settings are read back afterwards, and anything that did not stick is reported. Routes offered with `set_prefs` still have to be approved: by you in the admin console or the Devices page, or by an agent with `approve_routes` when admin access is on (next section).
+
+### Admin access
+
+What an AI agent can and cannot do through this app (this answers "can the agent approve a subnet route or edit the ACL?"):
+
+| | Without admin access (the default) | With admin access switched on for an account |
+| --- | --- | --- |
+| Offer a subnet route or exit node from this device (`set_prefs`) | Yes | Yes |
+| **Approve** a subnet route or exit node | No | Yes, with `approve_routes`, only for routes the device **currently advertises**, only when "Approve routes" is on for that account. It never revokes existing approvals. |
+| Read devices (advertised and approved routes) and the policy | No | Yes, with `list_admin_devices` and `get_policy` ("Read" on) |
+| **Change the ACL policy** | No | **Not directly.** `propose_policy` validates the text with Tailscale and files a *pending change with a diff*; nothing is applied. You approve it on the Policy page in this window. |
+| Apply a policy, delete, expire or authorize a device, set tags, create an auth key | No | **No, never.** These tools do not exist in the MCP server (a test fails the build if they appear there). They are buttons in this window, each with a confirmation. |
+
+Applying a pending policy re-reads the current policy first and **refuses** if it changed since the proposal (ETag), saves an owner-only backup of the current policy (`policy-backups/` in the app data folder, the last 20 per account are kept) before writing, sends `If-Match`, and shows Tailscale's validation errors if it rejects the change.
+
+Set it up in **Accounts → Admin access**: choose the account, paste the credential (checked and stored only in the OS keychain), then turn on only the capabilities you want. Each capability maps to OAuth scopes: Read `devices:core:read`, `devices:routes:read`, `policy_file:read`; Approve routes `devices:routes`; Propose policy `policy_file:read` and `policy_file`; Device management `devices:core` and `auth_keys`. A refused call names the scope it needs. A disabled capability is refused before any network call. The **Check** button reports which scopes work; it can only try reads for real, so write scopes are compared with what an OAuth client reports.
+
+**Verification status:** the endpoints, methods and scopes were taken from Tailscale's documentation, and the code is tested against a local fake server (request shapes, `If-Match`, stale-ETag refusal, route-subset enforcement, backup-before-write, refusal of disabled capabilities, error mapping, secrets absent from logs and output). It has not been run against the real Tailscale API; see [docs/PLATFORM_TESTING.md](docs/PLATFORM_TESTING.md) section 16.
 
 ## Development
 

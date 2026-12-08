@@ -11,6 +11,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **More for AI agents** over MCP: `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status` and `suggest_exit_node` (read-only), and `set_prefs` (changes `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes` on this device). Subnet ranges are validated, an existing exit-node offer is kept, and the result reads the settings back and reports anything that did not apply. SSH, the web client, the hostname and update settings are deliberately not available to agents.
 
+- **Admin access** (optional, off by default, per account): a separate write-capable credential (OAuth client or API token) stored only in the OS keychain, and four capabilities switched on separately: read devices/routes/policy, approve routes, propose policy changes, device management. A disabled capability is refused before any network call; refusals name the OAuth scope needed.
+- **Subnet routes and exit nodes can be approved** from the Devices details dialog (advertised versus approved, **Approve**), and by AI agents with the new `approve_routes` tool, which accepts only routes the device currently advertises and never revokes.
+- **Policy** page: read the access-control policy of any account with admin access, validate it against Tailscale, and review a change proposed by an AI agent as a diff before approving or rejecting it. Applying re-reads the policy, refuses if it changed since the proposal (ETag), writes an owner-only backup first (last 20 kept) and sends `If-Match`.
+- New MCP tools `list_admin_devices`, `get_policy`, `validate_policy` (read-only), `approve_routes` and `propose_policy`. The MCP server has no tool to apply a policy, delete, expire or authorize a device, or create an auth key; a test enforces it.
+- Window-only device management: authorize, expire, delete, set tags, and create auth keys (default one day, single use, shown once and never stored), each behind a confirmation.
+- Not yet verified against the real Tailscale API (tested against a local fake server only).
+
 ### Changed
 
 - The AI agents page now reads its tool list from the MCP server instead of keeping its own copy.

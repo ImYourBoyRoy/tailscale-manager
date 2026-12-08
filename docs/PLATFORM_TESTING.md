@@ -211,6 +211,21 @@ Needs two releases: install the **older** release artifact first, then make the 
 - [ ] **Not installable**: on a `.deb` / `.rpm` install the page explains that the package manager owns the files and offers **Open release page** (or, when the release carries a package for it, installs it after an administrator prompt); from a mounted macOS disk image it explains moving the app to Applications.
 - [ ] **No permission**: install the app in a folder you cannot write to (for example a system location as a standard user) and confirm the error says the app cannot replace itself, not a raw error.
 
+## 16. Admin access (needs a real admin credential)
+
+Nothing in this section has been run against the real Tailscale API; the code is only tested against a local fake server. Use a **test tailnet**, not production. Create an OAuth client in the admin console (Settings, Trust credentials) with the scopes you want to test: `devices:core:read`, `devices:routes`, `policy_file`, and for device management `devices:core` and `auth_keys` (Tailscale requires tags on those). Record what Tailscale actually returns where a step fails.
+
+- [ ] Accounts, **Admin access**, Set up: pasting a wrong secret is refused and nothing is saved. A valid one is saved and every capability stays **off**. `accounts.json` (data folder) holds flags only; the secret is in the keychain only (search the data and config folders for it: nothing).
+- [ ] **Check** shows the reads as working and names missing scopes. Remove a scope in the admin console and check again: the failing scope is named.
+- [ ] With "Read" off, the Policy page offers nothing and `get_policy` over MCP is refused with a message (no network call). Turn on "Read": the policy and its ETag appear; `list_admin_devices` returns the devices.
+- [ ] Have a device advertise a route (`tailscale set --advertise-routes=192.168.99.0/24`). It shows "waiting for approval" in Devices details. With "Approve routes" off, Approve is hidden and `approve_routes` is refused. Turn it on and approve: the admin console shows it approved. Try `approve_routes` with a route the device does not advertise: refused.
+- [ ] Propose a policy through MCP (`propose_policy`) with a harmless edit: it appears on the Policy page with a diff and the nav dot, and the live policy is unchanged. Approve it: the admin console shows the new policy and a backup file exists in `policy-backups/` (`-rw-------`). Edit the policy in the admin console after proposing a second one: applying is refused as stale and nothing is written.
+- [ ] Propose an invalid policy: Tailscale's validation error is shown and nothing is filed.
+- [ ] Confirm the exact status code Tailscale returns when `If-Match` is stale (the code assumes 412) and that the policy ETag header is present on GET.
+- [ ] Device management (window only): authorize, expire, tag and delete a throwaway device, each after a confirmation. Create an auth key: default one day, single use; it is shown once and not in any file or the debug console.
+- [ ] Confirm with an OAuth client that the token response lists `scope` (the Check button relies on it when present) and note the result.
+- [ ] Linux: with the app closed, `tailscale-manager --mcp-stdio` can read the keychain and use an enabled capability. macOS and Windows: record whether the headless process can reach the keychain item and whether a prompt appears.
+
 ## Result summary (copy into an issue or PR)
 
 | Section | Pass / Fail / N/A | Notes and issue links |
