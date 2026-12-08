@@ -68,6 +68,12 @@ pub struct PeerInsight {
     pub path: PathKind,
     pub key_days: Option<i64>,
     pub key_state: KeyState,
+    /// Advertises subnet routes that the tailnet routes through it (non-empty `PrimaryRoutes`).
+    pub subnet_router: bool,
+    /// Carries ACL tags (owned by tags rather than by a user).
+    pub tagged: bool,
+    /// `ssh <host>` for a peer that runs Tailscale SSH; the UI only copies it.
+    pub ssh_command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -108,6 +114,34 @@ pub fn peer_path(p: &TailscalePeer) -> PathKind {
         return PathKind::Relay;
     }
     PathKind::Idle
+}
+
+/// A peer that routes a subnet for the tailnet.
+pub fn is_subnet_router(p: &TailscalePeer) -> bool {
+    p.primary_routes.as_ref().is_some_and(|r| !r.is_empty())
+}
+
+/// A peer owned by ACL tags.
+pub fn is_tagged(p: &TailscalePeer) -> bool {
+    p.tags.as_ref().is_some_and(|t| !t.is_empty())
+}
+
+/// Hosts that are safe to paste into a shell: a MagicDNS name or an IP, never anything with spaces, quotes or
+/// metacharacters, and never something that looks like an option.
+fn is_shell_safe_host(h: &str) -> bool {
+    !h.is_empty() && h.len() <= 253 && !h.starts_with('-') && h.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':'))
+}
+
+/// `ssh <host>` for a peer that advertises Tailscale SSH host keys, else None. The full MagicDNS name works
+/// from any search domain; the first Tailscale IP is the fallback. No user name is added: Tailscale SSH maps the
+/// local user, and the access rules decide the rest.
+pub fn ssh_command(p: &TailscalePeer) -> Option<String> {
+    if p.ssh_host_keys.as_ref().is_none_or(|k| k.iter().all(|x| x.trim().is_empty())) {
+        return None;
+    }
+    let dns = p.dns_name.trim_end_matches('.');
+    let host = if is_shell_safe_host(dns) { Some(dns) } else { p.tailscale_ips.as_ref().and_then(|ips| ips.iter().map(String::as_str).find(|ip| is_shell_safe_host(ip))) }?;
+    Some(format!("ssh {host}"))
 }
 
 /// Whole days until the key expires (negative when past). None when unset ("0001-01-01") or unparsable.
@@ -182,7 +216,10 @@ pub fn compute(status: &TailscaleStatus, now_ms: i64) -> Insights {
                 days: Some(d),
             });
         }
-        peers.insert(p.id.clone(), PeerInsight { path, key_days: days, key_state: state });
+        peers.insert(
+            p.id.clone(),
+            PeerInsight { path, key_days: days, key_state: state, subnet_router: is_subnet_router(p), tagged: is_tagged(p), ssh_command: ssh_command(p) },
+        );
     }
 
     let self_days = status.self_node.as_ref().and_then(|s| key_days(s.key_expiry.as_deref(), now_ms));
@@ -299,6 +336,44 @@ pub(crate) mod tests {
         assert_eq!(i.peers["d"].path, PathKind::Offline);
         assert_eq!((i.total, i.online, i.offline, i.direct, i.relayed), (4, 3, 1, 1, 1));
         assert_eq!(i.exit_nodes_available, 2);
+    }
+
+    fn peer_json(extra: &str) -> TailscalePeer {
+        serde_json::from_str(&format!(r#"{{"ID":"p","PublicKey":"k","HostName":"box","DNSName":"box.x.ts.net.","OS":"linux","TailscaleIPs":["100.64.0.9","fd7a::9"]{extra}}}"#)).unwrap()
+    }
+
+    #[test]
+    fn subnet_router_and_tagged_facts() {
+        assert!(!is_subnet_router(&peer_json("")));
+        assert!(!is_subnet_router(&peer_json(r#","PrimaryRoutes":[]"#)));
+        assert!(is_subnet_router(&peer_json(r#","PrimaryRoutes":["192.168.1.0/24"]"#)));
+        assert!(!is_tagged(&peer_json("")));
+        assert!(is_tagged(&peer_json(r#","Tags":["tag:server"]"#)));
+        let i = compute(&status("Running", None, true), NOW);
+        assert!(i.peers.values().all(|p| !p.subnet_router && !p.tagged && p.ssh_command.is_none()));
+    }
+
+    #[test]
+    fn ssh_command_needs_host_keys_and_a_safe_host() {
+        assert_eq!(ssh_command(&peer_json("")), None, "no host keys: the peer does not run Tailscale SSH");
+        assert_eq!(ssh_command(&peer_json(r#","sshHostKeys":[]"#)), None);
+        assert_eq!(ssh_command(&peer_json(r#","sshHostKeys":["ssh-ed25519 AAAA"]"#)).as_deref(), Some("ssh box.x.ts.net"));
+        assert_eq!(ssh_command(&peer_json(r#","SSH_HostKeys":["ssh-ed25519 AAAA"]"#)).as_deref(), Some("ssh box.x.ts.net"), "alternative key spelling");
+        let mut odd = peer_json(r#","sshHostKeys":["ssh-ed25519 AAAA"]"#);
+        odd.dns_name = "bad name; rm -rf.".into();
+        assert_eq!(ssh_command(&odd).as_deref(), Some("ssh 100.64.0.9"), "falls back to the IP when the name is not shell-safe");
+        odd.tailscale_ips = Some(vec!["$(x)".into()]);
+        assert_eq!(ssh_command(&odd), None, "never emits a command it cannot make safe");
+        odd.dns_name = "-oProxyCommand=x".into();
+        assert_eq!(ssh_command(&odd), None, "an option-looking host is refused");
+    }
+
+    #[test]
+    fn host_keys_are_not_sent_to_the_web_layer() {
+        let p = peer_json(r#","sshHostKeys":["ssh-ed25519 AAAA"]"#);
+        assert!(p.ssh_host_keys.is_some());
+        let v = serde_json::to_value(&p).unwrap();
+        assert!(v.get("sshHostKeys").is_none() && v.get("SSH_HostKeys").is_none());
     }
 
     #[test]

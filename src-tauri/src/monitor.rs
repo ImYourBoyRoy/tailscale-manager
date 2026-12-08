@@ -12,8 +12,10 @@ use crate::events::{self, Notice};
 use crate::insights::{self, StatusBundle};
 use crate::localapi;
 use crate::settings::SettingsStore;
+use crate::taildrop::{FilesMonitor, WaitingFile};
 use crate::tailscale::TailscaleCli;
 use crate::tray;
+use crate::tray_menu;
 use parking_lot::{Mutex, RwLock};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -43,6 +45,10 @@ struct Inner {
     /// (which would send a notification twice).
     refresh_lock: tokio::sync::Mutex<()>,
     wake: Notify,
+    /// Taildrop inbox reader (waiting files: notification, tray entry, "Receive files" badge).
+    files: FilesMonitor,
+    /// When Tailscale's suggested exit node was last asked for (shown first in the tray's exit-node menu).
+    suggest_at: Mutex<Option<Instant>>,
 }
 
 #[derive(Clone)]
@@ -69,6 +75,8 @@ impl Monitor {
                 profiles_retry_at: Mutex::new(None),
                 refresh_lock: tokio::sync::Mutex::new(()),
                 wake: Notify::new(),
+                files: FilesMonitor::default(),
+                suggest_at: Mutex::new(None),
             }),
         }
     }
@@ -76,6 +84,43 @@ impl Monitor {
     /// The most recent result (a bundle or the last error), if any poll has completed.
     pub fn latest(&self) -> Latest {
         self.inner.latest.read().clone()
+    }
+
+    /// Files waiting in the Taildrop inbox as of the last read.
+    pub fn waiting_files(&self) -> Vec<WaitingFile> {
+        self.inner.files.latest()
+    }
+
+    /// Reads the Taildrop inbox now (`force`, after the user received files) or when its throttle allows.
+    pub async fn poll_files(&self, app: &AppHandle, logger: &DebugLogger, force: bool) {
+        self.inner.files.poll(app, logger, force).await;
+    }
+
+    /// Asks Tailscale for its suggested exit node (at most every few minutes, and only while connected with exit
+    /// nodes on offer) and gives it to the tray, which lists it first.
+    async fn refresh_suggestion(&self, app: &AppHandle, logger: &DebugLogger, bundle: &StatusBundle) {
+        let since = self.inner.suggest_at.lock().map(|t| t.elapsed());
+        let running = bundle.status.backend_state == "Running";
+        if !tray_menu::suggestion_due(running, bundle.insights.exit_nodes_available, since) {
+            if !running || bundle.insights.exit_nodes_available == 0 {
+                tray::set_suggested_exit(app, None);
+            }
+            return;
+        }
+        *self.inner.suggest_at.lock() = Some(Instant::now());
+        // "No suggestion available" is an ordinary answer, not an error worth logging.
+        let name = TailscaleCli::suggest_exit_node(Some(app), logger).await.ok().flatten();
+        tray::set_suggested_exit(app, name);
+        self.republish_tray(app);
+    }
+
+    /// Everything that follows a status read but must not delay it: the inbox and the exit-node suggestion.
+    fn spawn_follow_ups(&self, app: &AppHandle, logger: &DebugLogger, bundle: StatusBundle) {
+        let (this, app, logger) = (self.clone(), app.clone(), logger.clone());
+        tauri::async_runtime::spawn(async move {
+            this.poll_files(&app, &logger, false).await;
+            this.refresh_suggestion(&app, &logger, &bundle).await;
+        });
     }
 
     /// Ask for an immediate refresh (after a user action).
@@ -145,6 +190,7 @@ impl Monitor {
             Ok(status) => {
                 let bundle = insights::bundle(status, chrono::Utc::now().timestamp_millis());
                 self.process(app, logger, &bundle);
+                self.spawn_follow_ups(app, logger, bundle.clone());
                 Ok(bundle)
             }
             Err(e) => {

@@ -237,6 +237,12 @@ export interface PeerInsight {
   path: PathKind;
   key_days: number | null;
   key_state: KeyState;
+  /** Routes a subnet for the tailnet (non-empty primary routes). */
+  subnet_router: boolean;
+  /** Owned by ACL tags. */
+  tagged: boolean;
+  /** `ssh <host>` when the device runs Tailscale SSH (built by the backend; the UI only copies it). */
+  ssh_command: string | null;
 }
 
 export interface Insights {
@@ -287,6 +293,13 @@ export interface NotificationPrefs {
   exit_node: boolean;
   devices: boolean;
   app_update: boolean;
+  files: boolean;
+}
+
+/** A file waiting in the Taildrop inbox (names and sizes only; nothing is received until the user asks). */
+export interface WaitingFile {
+  name: string;
+  size: number;
 }
 
 export interface UpdatePrefs {

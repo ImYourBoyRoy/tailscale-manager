@@ -11,6 +11,7 @@ use crate::accounts::{AccountStore, AccountView, Snapshot, account_key};
 use crate::debug_logger::{LogEntry, LogLevel};
 use crate::diagnostics::{self, Diagnostics};
 use crate::events::Notice;
+use crate::favorites::FavoritesStore;
 use crate::insights::StatusBundle;
 use crate::mcp_server::{self, JsonRpcRequest, MCP_PORT, McpState};
 use crate::monitor::{self, Monitor};
@@ -52,6 +53,63 @@ pub(crate) async fn toggle_connection(app: &AppHandle) -> Res<()> {
 pub(crate) async fn stop_exit_node(app: &AppHandle) -> Res<()> {
     let state = app.state::<AppState>();
     TailscaleCli::set_exit_node("", Some(app), &state.logger).await.map(|_| ())
+}
+
+/// Chooses `target` (a Tailscale IP or host name) as the exit node.
+pub(crate) async fn set_exit_node_op(app: &AppHandle, target: &str) -> Res<()> {
+    let state = app.state::<AppState>();
+    TailscaleCli::set_exit_node(target, Some(app), &state.logger).await.map(|_| ())
+}
+
+/// Moves files waiting in the Taildrop inbox into the user's Downloads folder; returns their names. The only
+/// place that runs `tailscale file get` (the UI and the tray both call it), and only on a user's request.
+pub(crate) async fn receive_files_op(app: &AppHandle) -> Res<Vec<String>> {
+    let state = app.state::<AppState>();
+    let dir = app.path().download_dir().map_err(|e| format!("No Downloads folder: {}", e))?;
+    let list = |d: &std::path::Path| -> HashSet<String> {
+        std::fs::read_dir(d)
+            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default()
+    };
+    let before = list(&dir);
+    let result = TailscaleCli::receive_files(&dir.to_string_lossy(), Some(app), &state.logger).await;
+    // Whatever happened, look at the inbox again now so the badge, tray and notifications are not stale.
+    app.state::<Monitor>().poll_files(app, &state.logger, true).await;
+    result?;
+    let mut received: Vec<String> = list(&dir).difference(&before).cloned().collect();
+    received.sort();
+    Ok(received)
+}
+
+/// The tray's "Receive N waiting files": receives, then says what happened (nothing else would).
+pub(crate) async fn receive_files_from_tray(app: &AppHandle) -> Res<()> {
+    let state = app.state::<AppState>();
+    let got = receive_files_op(app).await?;
+    let title = if got.is_empty() { "No Taildrop files were waiting".to_string() } else { format!("Received {} {}", got.len(), if got.len() == 1 { "file" } else { "files" }) };
+    let body = if got.is_empty() { String::new() } else { "Saved to your Downloads folder.".to_string() };
+    monitor::deliver(app, &state.logger, &Notice { title, body });
+    Ok(())
+}
+
+/// The tray's "Copy this device's IP".
+pub(crate) async fn copy_own_ip(app: &AppHandle) -> Res<()> {
+    let state = app.state::<AppState>();
+    let ip = match app.state::<Monitor>().latest() {
+        Some(Ok(b)) => crate::tray_menu::own_ip(&b),
+        _ => None,
+    }
+    .ok_or_else(|| "This device has no Tailscale address yet".to_string())?;
+    match crate::clipboard::copy_ip(&ip).await {
+        Ok(()) => {
+            monitor::deliver(app, &state.logger, &Notice { title: "IP address copied".into(), body: ip });
+            Ok(())
+        }
+        Err(e) => {
+            // The clipboard is unavailable (no tool installed): show the address instead so the click still helps.
+            monitor::deliver(app, &state.logger, &Notice { title: "Could not copy to the clipboard".into(), body: format!("This device's address is {}", ip) });
+            Err(e)
+        }
+    }
 }
 
 /// Saves the outgoing account's devices, then switches. `id` is a profile id, tailnet or login name.
@@ -190,18 +248,14 @@ pub async fn send_file(target: String, file_path: String, app: AppHandle, state:
 
 /// Moves files waiting in the Taildrop inbox into the user's Downloads folder; returns their names.
 #[tauri::command]
-pub async fn receive_files(app: AppHandle, state: State<'_, AppState>) -> Res<Vec<String>> {
-    let dir = app.path().download_dir().map_err(|e| format!("No Downloads folder: {}", e))?;
-    let list = |d: &std::path::Path| -> HashSet<String> {
-        std::fs::read_dir(d)
-            .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
-            .unwrap_or_default()
-    };
-    let before = list(&dir);
-    TailscaleCli::receive_files(&dir.to_string_lossy(), Some(&app), &state.logger).await?;
-    let mut received: Vec<String> = list(&dir).difference(&before).cloned().collect();
-    received.sort();
-    Ok(received)
+pub async fn receive_files(app: AppHandle) -> Res<Vec<String>> {
+    receive_files_op(&app).await
+}
+
+/// The Taildrop inbox as last read by the monitor (empty until a first read; see the `files-waiting` event).
+#[tauri::command]
+pub fn get_waiting_files(monitor: State<'_, Monitor>) -> Vec<crate::taildrop::WaitingFile> {
+    monitor.waiting_files()
 }
 
 #[tauri::command]
@@ -214,6 +268,18 @@ pub async fn forget_peer(target: String, app: AppHandle, state: State<'_, AppSta
     let r = TailscaleCli::forget_peer(&target, Some(&app), &state.logger).await;
     poke(&app);
     r
+}
+
+/// Stable IDs of the devices the user starred.
+#[tauri::command]
+pub fn get_favorites(store: State<'_, FavoritesStore>) -> Vec<String> {
+    store.list()
+}
+
+/// Stars or unstars a device (by stable node ID) and returns the new list.
+#[tauri::command]
+pub fn set_favorite(id: String, favorite: bool, store: State<'_, FavoritesStore>) -> Res<Vec<String>> {
+    store.set(&id, favorite)
 }
 
 // ---------------------------------------------------------------------------

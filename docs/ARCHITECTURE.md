@@ -36,6 +36,9 @@ Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | `insights.rs` | Pure functions that turn a raw status into a UI-ready `StatusBundle`: per-peer connection path (direct, relay, idle, offline), key-expiry state, tailnet counts, warnings. |
 | `events.rs` | Pure decision of which desktop notifications a status change deserves (key-expiry thresholds, connection changes, exit node offline, optional device online/offline). At most 3 per change. |
 | `settings.rs` | App preferences owned by Rust (launch at login, start in tray, close to tray, notification toggles), persisted to `settings.json`. |
+| `taildrop.rs` | Taildrop inbox awareness: pure parser of the `files/` listing (`null`, CLI `# doing request` prefix), pure arrival rule (`ArrivalWatch`: notify once per new file name, batch arrivals closer than 30 s, silent when the inbox shrinks or the preference is off) and the throttled reader owned by the monitor (LocalAPI socket every 4 s at most, CLI `debug localapi` every 30 s, 5 min back-off after a failure). Publishes the `files-waiting` event and feeds the tray. Never runs `file get`. |
+| `tray_menu.rs`, `clipboard.rs` | Pure decisions for the tray menu (exit-node submenu order and cap, labels, when to ask for Tailscale's suggestion) and the dependency-free clipboard tool selection (only an IP address is accepted). |
+| `favorites.rs` | Starred devices by stable node ID in `favorites.json` (owner-only, atomic; separate from settings because the settings page saves its whole object). |
 | `tray.rs` | Status-aware tray / menu-bar icon (on, off, attention), tooltip, and a menu rebuilt only when its content changes: status line, Open, Connect or Disconnect, Stop using exit node, Switch account submenu, Quit. |
 | `accounts.rs` | Multi-account support: parses `tailscale switch --list`, friendly labels, per-account `api_enabled` flag, and per-account device snapshots (`source` is local or `api`) in `accounts.json` (`AccountStore`). |
 | `tsapi.rs` | Client for the Tailscale control-plane API (`https://api.tailscale.com`, read-only device listing) with API-token and OAuth-client authentication; redacted `Debug`, fixed error text, no redirects. |
@@ -132,6 +135,8 @@ registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes argum
 
 | Command | Arguments | Returns | What it does (CLI call) |
 | --- | --- | --- | --- |
+| `get_waiting_files` | none | `Vec<WaitingFile>` | The Taildrop inbox as last read by the monitor (also pushed as the `files-waiting` event). |
+| `get_favorites` / `set_favorite` | none / `id`, `favorite` | `Vec<String>` | Starred device IDs; stars or unstars one. |
 | `get_status_bundle` | none | `StatusBundle` | Latest status from the shared monitor (one fetch if nothing is cached yet). |
 | `refresh_status` | none | `StatusBundle` | Forces a fresh read now (LocalAPI, else `tailscale status --json`) through the monitor, so notifications, snapshots and the tray stay in step. |
 | `get_prefs` | none | `TailscalePrefs` | Live preferences: LocalAPI `prefs` where it works, else `tailscale debug prefs`. |
@@ -202,6 +207,7 @@ grep -A2 '#\[tauri::command\]' src-tauri/src/commands.rs | grep -E 'fn [a-z_]+'
 | Event | Direction | Payload | Use |
 | --- | --- | --- | --- |
 | `status-update` | Rust to web view | `StatusBundle` | Emitted by the monitor after each successful poll; the UI applies it instead of polling. |
+| `files-waiting` | Rust to web view | `Vec<WaitingFile>` | Emitted when the Taildrop inbox listing changes (badge on Receive files, nav dot, palette entry). |
 | `status-error` | Rust to web view | error string | Emitted when a poll fails. |
 | `app-update` | Rust to web view | `AppUpdateState` | Every change of this app's update state (checking, available, download progress, ready, failed). |
 | `navigate` | Rust to web view | page id | The tray's update entry opens the Updates page. |
@@ -219,6 +225,7 @@ identifier `com.imyourboyroy.tailscale-manager` (on Linux, `~/.config/...` and `
 | --- | --- | --- |
 | `<config dir>/mcp-token` | 64 hex characters (256-bit bearer token) | Created owner-only (`0600`) on Unix; regenerated if missing or shorter than 32 characters. |
 | `<config dir>/settings.json` | App settings: launch at login, start minimised, close to tray, notification toggles, automatic update checks | Owner-only, atomic write. No secrets. |
+| `<config dir>/favorites.json` | Stable node IDs of starred devices | Owner-only, atomic write. No names, addresses or keys. |
 | `<config dir>/app-update.json` | The version the user skipped and the version already announced by notification | Owner-only, atomic write. No secrets. |
 | `<config dir>/update-marker.json` | Written just before an update installs (from and to versions), read and deleted on the next start | Short-lived; a failed install leaves nothing behind. |
 | `<data dir>/accounts.json` | Account labels, an `api_enabled` flag per account, and per-account device snapshots (local or via API) | Owner-only; written to a temporary file and renamed so a crash cannot leave a half-written store. Device names and addresses of your own tailnets only; no keys, tokens or passwords. |

@@ -28,7 +28,8 @@ import type {
   TailscalePrefs,
   TailscaleStatus,
   TailscaleUpOptions,
-  UpdateCheckResult
+  UpdateCheckResult,
+  WaitingFile
 } from './types';
 
 export const isTauri = (): boolean =>
@@ -92,7 +93,31 @@ export async function testNotification(): Promise<void> {
 /** Moves files waiting in the Taildrop inbox to Downloads; returns their names. */
 export async function receiveFiles(): Promise<string[]> {
   if (isTauri()) return invoke<string[]>('receive_files');
-  return ['photo.jpg', 'notes.txt'];
+  return (await mock()).mockReceiveFiles();
+}
+
+/** Files waiting in the Taildrop inbox, as last read by the backend monitor. */
+export async function getWaitingFiles(): Promise<WaitingFile[]> {
+  if (isTauri()) return invoke<WaitingFile[]>('get_waiting_files');
+  return (await mock()).mockWaitingFiles();
+}
+
+/** Pushed by the backend whenever the Taildrop inbox listing changes. */
+export async function onFilesWaiting(cb: (files: WaitingFile[]) => void): Promise<UnlistenFn | null> {
+  if (!isTauri()) return null;
+  return listen<WaitingFile[]>('files-waiting', (e) => cb(e.payload));
+}
+
+/** Stable IDs of the devices the user starred (stored by the backend). */
+export async function getFavorites(): Promise<string[]> {
+  if (isTauri()) return invoke<string[]>('get_favorites');
+  return (await mock()).mockFavorites();
+}
+
+/** Stars or unstars a device by stable node ID; returns the new list. */
+export async function setFavorite(id: string, favorite: boolean): Promise<string[]> {
+  if (isTauri()) return invoke<string[]>('set_favorite', { id, favorite });
+  return (await mock()).mockSetFavorite(id, favorite);
 }
 
 /** Tailscale's suggested exit node, if it has one. */

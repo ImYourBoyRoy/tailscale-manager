@@ -9,6 +9,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **Taildrop awareness**: files waiting in this device's Taildrop inbox are detected (LocalAPI `GET /localapi/v0/files/` on Linux, otherwise `tailscale debug localapi GET /localapi/v0/files/`, read at most every 30 s) and announced with one desktop notification per arrival ("N files waiting from Taildrop", batched so a stream of files does not flood; new **Taildrop files** toggle under Notifications, on by default). The tray gets **Receive N waiting files**, the Devices page shows a count on **Receive files** and a dot on its navigation entry, and the command palette offers the same action. Detecting never moves a file; receiving stays your action.
+- **Tray quick actions**: an **Exit node** submenu (Tailscale's suggested node first, then online nodes, then offline ones, at most 10, "None" clears) and **Copy this device's IP** (uses the OS clipboard tool: `pbcopy`, `clip`, or `wl-copy` / `xclip` / `xsel` on Linux; the address is shown in a notification if none is available).
+- **Command palette** commands per device: Ping, Copy IP, Copy name, Send file to (opens the send dialog), Use as exit node, plus Stop using exit node and Receive waiting files.
+- **Devices page**: star favourite devices (kept by stable node ID in `favorites.json`, listed first), filter chips with counts (All, Online, Offline, Exit nodes, Subnet routers, Tagged), and a row menu with **Copy SSH command** for devices that run Tailscale SSH, Copy IP address and Ping.
 - **More for AI agents** over MCP: `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status` and `suggest_exit_node` (read-only), and `set_prefs` (changes `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes` on this device). Subnet ranges are validated, an existing exit-node offer is kept, and the result reads the settings back and reports anything that did not apply. SSH, the web client, the hostname and update settings are deliberately not available to agents.
 
 ### Changed

@@ -1,18 +1,20 @@
 <!-- ./src/lib/views/Devices.svelte -->
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import { ArrowDown, ArrowUp, ArrowUpDown, Download, ExternalLink, Gauge, Search, Send, Trash2 } from '@lucide/svelte';
+  import { ArrowDown, ArrowUp, ArrowUpDown, Download, Ellipsis, ExternalLink, Gauge, Globe, Search, Send, Star, Terminal, Trash2 } from '@lucide/svelte';
   import { tailnet, peerPath } from '../state/app.svelte';
   import { toasts } from '../state/toast.svelte';
-  import { errorMessage, forgetPeer, openUrl, pingPeer, receiveFiles, refreshLiveAccounts, sendFile, subscribeFileDrops } from '../tauriApi';
+  import { errorMessage, forgetPeer, openUrl, pingPeer, refreshLiveAccounts, sendFile, subscribeFileDrops } from '../tauriApi';
   import { sorted } from '../collections';
+  import { copyText } from '../clipboard';
+  import { FILTERS, filterCounts, matchesFilter, starredFirst, type Filter } from '../deviceFilters';
   import { formatBytes, formatLatency, isUnset, keyExpiry, osLabel, relativeTime, shortName } from '../format';
   import type { AccountView, PingResult, SnapshotPeer, TailscalePeer } from '../types';
   import CopyButton from '../ui/CopyButton.svelte';
   import Dialog from '../ui/Dialog.svelte';
+  import Menu from '../ui/Menu.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
 
-  type Filter = 'all' | 'online' | 'offline' | 'exit';
   type SortKey = 'name' | 'status' | 'os' | 'traffic' | 'account';
   type Scope = 'active' | 'all';
   /** A device row: live (from the connected account) or a snapshot of another account's device. */
@@ -39,14 +41,13 @@
   async function receive() {
     receiving = true;
     try {
-      const got = await receiveFiles();
-      toasts.success(got.length ? `Received ${got.length} file${got.length === 1 ? '' : 's'} in Downloads: ${got.join(', ')}` : 'No files are waiting');
-    } catch (e) {
-      toasts.error(errorMessage(e));
+      await tailnet.receiveFiles();
     } finally {
       receiving = false;
     }
   }
+
+  const insightOf = (p: Row) => tailnet.insights?.peers[p.ID];
 
   const traffic = (p: TailscalePeer) => (p.RxBytes ?? 0) + (p.TxBytes ?? 0);
 
@@ -112,14 +113,10 @@
     return [...liveRows, ...stale];
   });
 
-  const rows = $derived.by(() => {
+  // The search narrows the list first; the filter chips then count and select within what matched.
+  const searched = $derived.by(() => {
     const q = query.trim().toLowerCase();
-    const list = sourceRows.filter((p) => {
-      // Snapshots from the API carry a real online state; local snapshots do not count as live.
-      const known = !p._stale || p._api;
-      if (filter === 'online' && (p.Online !== true || !known)) return false;
-      if (filter === 'offline' && (p.Online === true || !known)) return false;
-      if (filter === 'exit' && !p.ExitNodeOption && !p.ExitNode) return false;
+    return sourceRows.filter((p) => {
       if (!q) return true;
       return (
         p.HostName.toLowerCase().includes(q) ||
@@ -130,6 +127,11 @@
         (p.TailscaleIPs ?? []).some((ip) => ip.includes(q))
       );
     });
+  });
+  const counts = $derived(filterCounts(searched, insightOf));
+
+  const rows = $derived.by(() => {
+    const list = searched.filter((p) => matchesFilter(p, filter, insightOf));
     const by: Record<SortKey, (a: Row, b: Row) => number> = {
       account: (a, b) => (a._acct ?? '').localeCompare(b._acct ?? '') || a.HostName.localeCompare(b.HostName),
       name: (a, b) => a.HostName.localeCompare(b.HostName),
@@ -137,8 +139,12 @@
       traffic: (a, b) => traffic(b) - traffic(a),
       status: (a, b) => Number(b.Online === true && !b._stale) - Number(a.Online === true && !a._stale) || a.HostName.localeCompare(b.HostName)
     };
-    return sorted(list, (a, b) => by[sortKey](a, b) * sortDir);
+    // Starred devices stay on top whatever the sort order.
+    return starredFirst(sorted(list, (a, b) => by[sortKey](a, b) * sortDir), (p) => starred(p));
   });
+
+  /** Snapshots of other accounts have no stable ID of this tailnet, so only live devices can be starred. */
+  const starred = (p: Row) => !p._stale && tailnet.isFavorite(p.ID);
 
   function sortBy(k: SortKey) {
     if (sortKey === k) sortDir = sortDir === 1 ? -1 : 1;
@@ -227,6 +233,15 @@
     }
   }
 
+  // The command palette asks for the send dialog of a device ("Send file to ...").
+  $effect(() => {
+    const id = tailnet.sendRequest;
+    if (!id) return;
+    tailnet.sendRequest = null;
+    const target = sourceRows.find((p) => p.ID === id && !p._stale);
+    if (target) openSend(target);
+  });
+
   onMount(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === '/' && !(e.target instanceof HTMLInputElement) && !(e.target instanceof HTMLTextAreaElement)) {
@@ -264,7 +279,10 @@
 <div class="page">
   <PageHeader title="Devices" subtitle={showAll ? `${tailnet.accounts.length} accounts · ${sourceRows.length} devices` : `${tailnet.online.length} of ${tailnet.peers.length} devices online`}>
     {#snippet actions()}
-      <button class="btn" onclick={receive} disabled={receiving}><Download size={14} /> {receiving ? 'Receiving…' : 'Receive files'}</button>
+      <button class="btn" onclick={receive} disabled={receiving} aria-label={tailnet.filesWaiting.length ? `Receive files (${tailnet.filesWaiting.length} waiting)` : undefined}>
+        <Download size={14} /> {receiving ? 'Receiving…' : 'Receive files'}
+        {#if tailnet.filesWaiting.length && !receiving}<span class="badge accent">{tailnet.filesWaiting.length} waiting</span>{/if}
+      </button>
     {/snippet}
   </PageHeader>
 
@@ -280,8 +298,8 @@
       </div>
     {/if}
     <div class="segmented" role="group" aria-label="Filter devices">
-      {#each [['all', 'All'], ['online', 'Online'], ['offline', 'Offline'], ['exit', 'Exit nodes']] as const as [id, label] (id)}
-        <button type="button" aria-pressed={filter === id} onclick={() => (filter = id)}>{label}</button>
+      {#each FILTERS as f (f.id)}
+        <button type="button" aria-pressed={filter === f.id} onclick={() => (filter = f.id)}>{f.label} <span class="count">{counts[f.id]}</span></button>
       {/each}
     </div>
   </div>
@@ -297,6 +315,7 @@
         <table class="table">
           <thead>
             <tr>
+              <th><span class="sr-only">Favourite</span></th>
               {@render sortHead('status', 'Status')}
               {@render sortHead('name', 'Device')}
               {#if showAll}{@render sortHead('account', 'Account')}{/if}
@@ -312,7 +331,13 @@
             {#each rows as p (p.ID)}
               {@const badge = pathBadge(p)}
               {@const exp = keyExpiry(p.KeyExpiry, p.Expired)}
-              <tr class="clickable" class:stale={p._stale} onclick={() => openDetails(p)}>
+              {@const facts = insightOf(p)}
+              <tr class="clickable" class:stale={p._stale} onclick={(e) => { if (!(e.target as Element).closest('button, [role="menu"]')) openDetails(p); }}>
+                <td class="nowrap">
+                  {#if !p._stale}
+                    <button type="button" class="btn ghost icon sm star" aria-pressed={starred(p)} aria-label="Favourite {p.HostName}" title={starred(p) ? 'Remove from favourites' : 'Add to favourites'} onclick={() => tailnet.toggleFavorite(p.ID)}><Star size={14} /></button>
+                  {/if}
+                </td>
                 <td class="nowrap">
                   {#if p._stale && p._api}
                     <span class="row" title="Read from the Tailscale API {new Date(p._syncedAt ?? 0).toLocaleString()}"><span class="dot {p.Online ? 'ok' : ''}"></span><span class={p.Online ? '' : 'muted'}>{p.Online ? 'Online' : 'Offline'}</span></span>
@@ -351,6 +376,33 @@
                 </td>
                 <td class="nowrap">
                   <button type="button" class="btn ghost icon sm" aria-label="Send file to {p.HostName}" title="Send file" disabled={!p.Online || p._stale} onclick={(e) => { e.stopPropagation(); openSend(p); }}><Send size={14} /></button>
+                  {#if !p._stale}
+                    <Menu label="Actions for {p.HostName}" triggerLabel="More actions for {p.HostName}" triggerClass="btn ghost icon sm">
+                      {#snippet trigger()}<Ellipsis size={14} />{/snippet}
+                      {#snippet children({ close })}
+                        {#if facts?.ssh_command}
+                          {@const ssh = facts.ssh_command}
+                          <button type="button" role="menuitem" class="menu-item" onclick={() => { close(); void copyText(ssh, 'SSH command copied'); }}>
+                            <span class="menu-check"><Terminal size={14} /></span>
+                            <span class="menu-text"><span class="menu-title">Copy SSH command</span><span class="menu-sub mono truncate">{ssh}</span></span>
+                          </button>
+                        {/if}
+                        {#if p.TailscaleIPs?.[0]}
+                          {@const ip = p.TailscaleIPs[0]}
+                          <button type="button" role="menuitem" class="menu-item" onclick={() => { close(); void copyText(ip, 'IP address copied'); }}>
+                            <span class="menu-check"><Globe size={14} /></span>
+                            <span class="menu-text"><span class="menu-title">Copy IP address</span><span class="menu-sub mono">{ip}</span></span>
+                          </button>
+                        {/if}
+                        {#if p.Online && p.TailscaleIPs?.[0]}
+                          <button type="button" role="menuitem" class="menu-item" onclick={() => { close(); void tailnet.pingDevice(p); }}>
+                            <span class="menu-check"><Gauge size={14} /></span>
+                            <span class="menu-text"><span class="menu-title">Ping</span></span>
+                          </button>
+                        {/if}
+                      {/snippet}
+                    </Menu>
+                  {/if}
                 </td>
               </tr>
             {/each}
