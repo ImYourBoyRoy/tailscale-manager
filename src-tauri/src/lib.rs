@@ -24,6 +24,7 @@ mod insights;
 mod localapi;
 mod mcp_server;
 mod monitor;
+mod serve;
 mod settings;
 mod taildrop;
 mod tailscale;
@@ -137,6 +138,11 @@ pub fn run() {
             commands::get_dns_status,
             commands::dns_query,
             commands::create_bug_report,
+            commands::serve_get,
+            commands::serve_add,
+            commands::serve_remove,
+            commands::serve_reset,
+            commands::serve_set_funnel,
         ])
         .setup(|app| {
             let handle = app.handle();

@@ -24,6 +24,12 @@ import type {
   DerpRegion,
   NetcheckResult,
   PingResult,
+  ServeAddRequest,
+  ServeEntry,
+  ServeEntryRef,
+  ServeHandler,
+  ServeMode,
+  ServeView,
   TailscalePeer,
   TailscalePrefs,
   TailscaleStatus,
@@ -523,7 +529,10 @@ export function mockMcpTools(): McpTool[] {
     { name: 'get_dns_status', description: "This device's DNS setup: MagicDNS, resolvers, split-DNS routes and search domains.", annotations: read },
     { name: 'dns_query', description: "Look up a name through Tailscale's DNS resolver. Read-only.", inputSchema: { properties: { name: { type: 'string' }, type: { type: 'string' } }, required: ['name'] }, annotations: read },
     { name: 'switch_account', description: 'WRITE: switch the active Tailscale account. Only one account is connected at a time.', inputSchema: { properties: { account: { type: 'string' } }, required: ['account'] }, annotations: write },
-    { name: 'set_prefs', description: "WRITE: change this device's settings (routes, DNS, exit-node offer).", annotations: write }
+    { name: 'set_prefs', description: "WRITE: change this device's settings (routes, DNS, exit-node offer).", annotations: write },
+    { name: 'get_serve_config', description: 'Structured list of what this device shares with Tailscale Serve.', annotations: read },
+    { name: 'serve_proxy', description: 'WRITE: share a LOCAL service with the other devices on your tailnet (tailnet only; never public).', inputSchema: { properties: { target_port: { type: 'integer' } }, required: ['target_port'] }, annotations: write },
+    { name: 'serve_remove', description: 'WRITE: stop sharing one entry from get_serve_config.', inputSchema: { properties: { mode: { type: 'string' }, port: { type: 'integer' } }, required: ['mode', 'port'] }, annotations: write }
   ];
 }
 
@@ -583,3 +592,59 @@ export const mockBugReport = (diagnose: boolean): BugReport => ({
   id: 'BUG-0000000000000000000000000000000000000000000000000000000000000000-20260101000000Z-00000000example',
   diagnose
 });
+
+// ----- Sharing (Serve / Funnel): a small stateful stand-in. The real rules live in serve.rs. -----
+
+const SERVE_HOST = `workstation.${SUFFIX}`;
+const FUNNEL_PORTS = [443, 8443, 10000];
+
+function serveEntry(mode: ServeMode, port: number, path: string | null, handler: ServeHandler, target: string, pub = false): ServeEntry {
+  const web = mode === 'https' || mode === 'http';
+  const defaultPort = mode === 'https' ? 443 : 80;
+  const url = web ? `${mode}://${SERVE_HOST}${port === defaultPort ? '' : `:${port}`}${path ?? ''}` : `${SERVE_HOST}:${port}`;
+  return { id: `${mode}:${port}:${path ?? ''}`, mode, port, path, host: SERVE_HOST, handler, target, url, public: pub, foreground: false, removable: true, funnel_blocked: null };
+}
+
+let serveEntries: ServeEntry[] = [
+  serveEntry('https', 443, null, 'proxy', 'http://127.0.0.1:3000'),
+  serveEntry('https', 443, '/docs', 'proxy', 'http://127.0.0.1:8000'),
+  serveEntry('https', 8443, null, 'proxy', 'http://127.0.0.1:5173', true),
+  serveEntry('tcp', 5432, null, 'tcp', '127.0.0.1:5432')
+];
+
+function serveSnapshot(notice?: string): ServeView {
+  serveEntries = serveEntries.map((e) => ({
+    ...e,
+    funnel_blocked: e.mode !== 'https' || e.handler !== 'proxy' ? 'The app only switches Funnel for HTTPS shares of a local service.' : !e.public && !FUNNEL_PORTS.includes(e.port) ? 'Funnel only works on ports 443, 8443 and 10000.' : null
+  }));
+  return { entries: serveEntries.map((e) => ({ ...e })), services: [], public_count: serveEntries.filter((e) => e.public).length, cli_version: '1.106.4', funnel_ports: FUNNEL_PORTS, notice };
+}
+
+const sameEntry = (e: ServeEntry, r: ServeEntryRef) => e.mode === r.mode && e.port === r.port && (e.path ?? null) === (r.path ?? null);
+
+export const mockServeGet = (): ServeView => serveSnapshot();
+export const mockServeAdd = (req: ServeAddRequest): ServeView => {
+  const mode = req.mode ?? 'https';
+  const port = req.external_port ?? (mode === 'https' ? 443 : mode === 'http' ? 80 : req.target_port);
+  const path = req.path && req.path !== '/' ? req.path : null;
+  if (serveEntries.some((e) => e.port === port && e.public)) throw `Port ${port} is shared publicly with Funnel. (browser preview)`;
+  const web = mode === 'https' || mode === 'http';
+  const target = web ? `${req.target_scheme ?? 'http'}://${req.target_host ?? '127.0.0.1'}:${req.target_port}` : `${req.target_host ?? '127.0.0.1'}:${req.target_port}`;
+  serveEntries = [...serveEntries.filter((e) => !sameEntry(e, { mode, port, path: web ? path : null })), serveEntry(mode, port, web ? path : null, web ? 'proxy' : 'tcp', target)].sort((a, b) => a.port - b.port || (a.path ?? '').localeCompare(b.path ?? ''));
+  return serveSnapshot(`Sharing ${serveEntries.find((e) => e.port === port && (e.path ?? null) === (web ? path : null))?.url} on your tailnet.`);
+};
+export const mockServeRemove = (ref: ServeEntryRef): ServeView => {
+  serveEntries = serveEntries.filter((e) => !sameEntry(e, ref));
+  return serveSnapshot('Stopped sharing the entry.');
+};
+export const mockServeReset = (): ServeView => {
+  serveEntries = [];
+  return serveSnapshot('Stopped sharing everything.');
+};
+export const mockServeSetFunnel = (ref: ServeEntryRef, enable: boolean, confirmUrl: string | null): ServeView => {
+  const entry = serveEntries.find((e) => sameEntry(e, ref));
+  if (!entry) throw 'That share no longer exists. The list has been refreshed.';
+  if (enable && confirmUrl !== entry.url) throw `Confirmation does not match the public address ${entry.url}. Nothing was changed.`;
+  serveEntries = serveEntries.map((e) => (e.port === entry.port ? { ...e, public: enable } : e));
+  return serveSnapshot(enable ? `${entry.url} is now public on the internet.` : `${entry.url} is now tailnet-only.`);
+};

@@ -406,6 +406,13 @@ fn tool_definitions() -> Value {
             true,
         ),
         tool("get_serve_status", "What this device is sharing with Tailscale Serve (tailnet only) and Funnel (public internet).", json!({}), &[], true),
+        tool(
+            "get_serve_config",
+            "Structured list of what this device shares with Tailscale Serve: for each entry its mode (https, http, tcp, tls-terminated-tcp), external_port, path, target, url and whether it is public through Funnel. Read this before serve_proxy or serve_remove.",
+            json!({}),
+            &[],
+            true,
+        ),
         tool("suggest_exit_node", "Tailscale's own recommendation for the best exit node right now (empty if none).", json!({}), &[], true),
         tool(
             "get_dns_status",
@@ -458,6 +465,31 @@ fn tool_definitions() -> Value {
                 "subnet_routes": { "type": "array", "items": { "type": "string" }, "description": "e.g. [\"192.168.122.0/24\"]" }
             }),
             &[],
+            false,
+        ),
+        tool(
+            "serve_proxy",
+            "WRITE: share a LOCAL service with the other devices on your tailnet (tailscale serve, tailnet only; this tool can never make anything public). Only localhost, 127.0.0.1 and [::1] targets are accepted. Defaults: mode https on external port 443 (80 for http, the target port for tcp), root path. Refuses to overwrite an existing entry or to use a port that is already shared publicly; remove or change those in the app. https mode needs HTTPS certificates enabled in the admin console.",
+            json!({
+                "target_port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Port of the local service" },
+                "target_host": { "type": "string", "enum": ["127.0.0.1", "localhost", "[::1]"], "description": "Default 127.0.0.1" },
+                "target_scheme": { "type": "string", "enum": ["http", "https", "https+insecure"], "description": "How the local service speaks (web modes). Default http; https+insecure accepts a self-signed certificate" },
+                "mode": { "type": "string", "enum": ["https", "http", "tcp", "tls-terminated-tcp"], "description": "How it is exposed on the tailnet. Default https" },
+                "external_port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "Port on the tailnet side" },
+                "path": { "type": "string", "description": "Mount path for https/http, e.g. /docs. Default: the root" }
+            }),
+            &["target_port"],
+            false,
+        ),
+        tool(
+            "serve_remove",
+            "WRITE: stop sharing one entry from get_serve_config (identify it by mode, port and path). Refuses entries that are shared publicly or that belong to a running foreground serve session. There is no tool to remove everything or to manage public sharing; that is done in the app.",
+            json!({
+                "mode": { "type": "string", "enum": ["https", "http", "tcp", "tls-terminated-tcp"] },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "The entry's external_port" },
+                "path": { "type": "string", "description": "The entry's path, for https/http entries that have one" }
+            }),
+            &["mode", "port"],
             false,
         ),
     ])
@@ -520,6 +552,21 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
             let serve = TailscaleCli::serve_status(None, &state.logger).await.unwrap_or_else(|e| format!("unavailable: {e}"));
             let funnel = TailscaleCli::funnel_status(None, &state.logger).await.unwrap_or_else(|e| format!("unavailable: {e}"));
             Ok(text_result(pretty(&json!({ "serve": serve.trim(), "funnel": funnel.trim() }))))
+        }
+        "get_serve_config" => crate::serve::view(None, &state.logger).await.map(|v| text_result(pretty(&crate::serve::agent_view(&v)))),
+        "serve_proxy" => {
+            let req: crate::serve::AddRequest = serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {e}"))?;
+            let view = crate::serve::add(&req, crate::serve::Actor::Agent, None, &state.logger).await?;
+            Ok(text_result(pretty(&json!({
+                "result": view.notice,
+                "tailnet_only": true,
+                "config": crate::serve::agent_view(&view),
+            }))))
+        }
+        "serve_remove" => {
+            let entry: crate::serve::EntryRef = serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {e}"))?;
+            let view = crate::serve::remove(&entry, crate::serve::Actor::Agent, None, &state.logger).await?;
+            Ok(text_result(pretty(&json!({ "result": view.notice, "config": crate::serve::agent_view(&view) }))))
         }
         "suggest_exit_node" => TailscaleCli::suggest_exit_node(None, &state.logger)
             .await
@@ -725,7 +772,14 @@ mod tests {
             .filter(|t| t["annotations"]["readOnlyHint"] == false)
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(write, vec!["connect", "disconnect", "switch_account", "set_exit_node", "set_prefs"]);
+        assert_eq!(write, vec!["connect", "disconnect", "switch_account", "set_exit_node", "set_prefs", "serve_proxy", "serve_remove"]);
+        // Funnel puts services on the public internet: no tool may offer it, take a public argument, or reset everything.
+        for t in tools {
+            let name = t["name"].as_str().unwrap();
+            assert!(!name.contains("funnel") && !name.contains("reset"), "{name} must not exist");
+            let schema = t["inputSchema"].to_string().to_lowercase();
+            assert!(!schema.contains("funnel") && !schema.contains("public"), "{name} must not take a funnel/public argument");
+        }
     }
 
     #[tokio::test]
@@ -751,6 +805,25 @@ mod tests {
         assert!(err.contains("letters, digits"), "{err}");
         let err = call_tool(&state, "dns_query", &json!({"name": "example.com", "type": "--help"})).await.unwrap_err();
         assert!(err.contains("Record type must be one of"), "{err}");
+        // Sharing: loopback only, no funnel argument, nothing unknown; all refused before any CLI call.
+        for bad in [
+            json!({"target_port": 3000, "target_host": "192.168.1.5"}),
+            json!({"target_port": 3000, "funnel": true}),
+            json!({"target_port": 3000, "public": true}),
+            json!({"target_port": 0}),
+            json!({"target_port": 3000, "path": "/a b"}),
+            json!({"target_port": 3000, "mode": "udp"}),
+            json!({}),
+        ] {
+            let err = call_tool(&state, "serve_proxy", &bad).await.unwrap_err();
+            assert!(err.contains("Invalid arguments") || err.contains("1 to 65535") || err.contains("local services") || err.contains("path"), "{bad}: {err}");
+        }
+        let err = call_tool(&state, "serve_remove", &json!({"mode": "https", "port": 443, "reset": true})).await.unwrap_err();
+        assert!(err.contains("Invalid arguments"), "{err}");
+        let err = call_tool(&state, "serve_remove", &json!({"mode": "https", "port": 70000})).await.unwrap_err();
+        assert!(err.contains("1 to 65535"), "{err}");
+        let err = call_tool(&state, "funnel", &json!({})).await.unwrap_err();
+        assert!(err.contains("Unknown tool name"), "{err}");
         let err = call_tool(&state, "nonsense", &json!({})).await.unwrap_err();
         assert!(err.contains("Unknown tool name"), "{err}");
     }

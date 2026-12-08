@@ -23,6 +23,8 @@ All screenshots use a fictional tailnet.
 - **Exit nodes**: one-click use / stop, "suggest best node" (Tailscale's own recommendation), location, local-network access toggle.
 - **Settings**: toggles read the *live* preferences (`tailscale debug prefs`) and apply instantly with `tailscale set`: DNS, accept subnet routes, shields up, SSH, exit-node advertising, advertised subnet routes, web client, auto-update, hostname. Serve / Funnel / Tailnet Lock status.
 - **Network**: UDP / IPv4 / IPv6 / NAT diagnostics and relay latency with real region names from the live DERP map. A **DNS** card shows whether this device uses Tailscale DNS, MagicDNS and its suffix, resolvers, split-DNS routes, fallback resolvers and search domains (from `tailscale dns status`), plus a small tester that looks up a name through Tailscale's resolver (`tailscale dns query`). Both are read-only; if a future client prints a format the app does not recognise, the card shows the raw text instead of failing.
+- **Sharing** (see [below](#sharing-serve-and-funnel)): list, add and remove what this device shares with Tailscale Serve, reset everything, and (with a confirmation that names the public address) switch Funnel for an entry.
+- **Network**: UDP / IPv4 / IPv6 / NAT diagnostics and relay latency with real region names from the live DERP map.
 - **Multiple accounts**: stay signed in to several Tailscale accounts and switch between them in one click (top-bar menu or the Accounts page). Add an account without signing out of the current one, give accounts friendly names, remove or sign out. Tailscale connects **one account at a time**; Tailscale itself remembers each sign-in, so switching never asks for a password. The Devices page can show **all accounts** side by side: the connected account live, the others from a snapshot taken while they were active (clearly marked, with its age).
 - **Live view of other accounts** (optional): to see another account's devices live without switching to it, you create a **read-only** credential yourself in that account's admin console (an API access token, or an OAuth client with only the `devices:core:read` scope) and paste it in the Accounts page. It is checked against the Tailscale API and stored only in your operating system's keychain; `accounts.json` records just an on/off flag. Without a credential the other accounts keep showing snapshots. This feature has not yet been tested on real hardware.
 - **Custom control server (Headscale and similar)**: **Add account → Advanced: control server** signs in with `tailscale login --login-server=<url>`. See [Headscale / custom control server](#headscale--custom-control-server) for what is and is not supported.
@@ -33,7 +35,7 @@ All screenshots use a fictional tailnet.
 - **Devices conveniences**: star favourite devices (listed first), filter chips with counts (All, Online, Offline, Exit nodes, Subnet routers, Tagged), and a row menu with **Copy SSH command** (for devices running Tailscale SSH), Copy IP and Ping. The command palette (`Ctrl/⌘ K`) also pings, copies, sends files to and picks exit nodes by device name.
 - **Tray / menu bar** with a status-aware icon (connected, off, needs attention), tooltip, and a menu to connect / disconnect, pick or stop an exit node (suggested node first), copy this device's IP, receive waiting Taildrop files and switch account. Optional launch at login, start in the tray and close to tray (Settings → This app). A second launch just focuses the running window.
 - **Desktop notifications** (all configurable): a key about to expire, Tailscale connecting / disconnecting, the exit node going offline, optionally devices coming and going. One shared background monitor polls Tailscale (fast while the window is visible, slow in the tray), so nothing else hits the CLI.
-- Light and dark themes that follow your OS. Keyboard: `Ctrl/⌘ K` command palette, `Ctrl/⌘ 1–8` switch pages, `/` searches devices, ``Ctrl/⌘ ` `` toggles the debug console.
+- Light and dark themes that follow your OS. Keyboard: `Ctrl/⌘ K` command palette, `Ctrl/⌘ 1–9` switch pages, `/` searches devices, ``Ctrl/⌘ ` `` toggles the debug console.
 - **AI agents**: local MCP server over HTTP with bearer-token auth, or headless over stdio with `tailscale-manager --mcp-stdio` (see [Security](#security)).
 
 ## Headscale / custom control server
@@ -125,6 +127,18 @@ npm run build:app      # single release binary at ./app/tailscale-manager
 
 `npm run dev` serves the UI alone in a browser with a **fictional tailnet** (no Tailscale needed), which is handy for UI work.
 
+## Sharing (Serve and Funnel)
+
+The **Sharing** page edits what `tailscale serve` shares. It reads `tailscale serve status --json`, so entries you made on the command line show up too, and it runs `tailscale serve ... --bg` / `... off` / `serve reset` for changes. It needs Tailscale **1.60.0 or newer** (the page says so when the client is older) and, for HTTPS shares, HTTPS Certificates enabled in the admin console.
+
+- **Add** a local service: a port on this device, shared as HTTPS (default), HTTP, raw TCP or TLS-terminated TCP, with an optional path and shared port. Only `localhost`, `127.0.0.1` and `[::1]` targets are accepted; every input is validated in Rust before a command is built.
+- **Remove** one entry, or **Reset all** (asks first).
+- **Funnel** (public internet) is off unless you switch it on for an HTTPS entry on port 443, 8443 or 10000: a dialog names the exact public address, lists every other entry on that port (Funnel applies per port), and needs an explicit acknowledgement. Public entries carry a red **Public** badge and a banner. **Make private** re-applies the entry as tailnet-only and checks the result.
+- CLI failures are turned into plain advice (HTTPS certificates not enabled, Funnel not permitted by the tailnet policy, missing operator permission, port already in use). Serve and Funnel commands never trigger a password prompt.
+- Entries owned by a running foreground `tailscale serve` session, and Tailscale Services, are listed (or counted) but not edited.
+
+Verification status: the parser and every rule are unit-tested with fixture JSON, and the whole flow is tested against a stand-in `tailscale` script. See the [CHANGELOG](CHANGELOG.md) for what was run against the real CLI; Funnel has not been run for real.
+
 ## Security
 
 The MCP server can reconfigure your VPN, so it is locked down:
@@ -141,6 +155,7 @@ The MCP server can reconfigure your VPN, so it is locked down:
 The bug-report helper is deliberately not an MCP tool: it marks diagnostic logs that Tailscale can read, so it only runs from a click in the app.
 
 Anyone holding the token can use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`), so treat it like a password.
+Anyone holding the token can use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy`, `serve_remove`), so treat it like a password.
 
 ### Connect Claude Code
 
@@ -160,6 +175,10 @@ Tools (the list comes from the server itself, so the AI agents page always match
 
 - Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_dns_status`, `dns_query` (name, optional record type), `suggest_exit_node`, `run_netcheck`, `get_logs`.
 - Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node` and `set_prefs`.
+- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_serve_config`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
+- Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy` and `serve_remove`.
+
+`serve_proxy` shares a **local** service (`localhost`, `127.0.0.1` or `[::1]` only) with your tailnet and `serve_remove` stops sharing one entry; `get_serve_config` lists the entries as structured data. Agents cannot turn on Funnel (public internet access), cannot reset everything, cannot overwrite an existing entry, and cannot touch an entry or port that is already public: those are done in the app (see [Sharing](#sharing-serve-and-funnel)).
 
 `set_prefs` changes only a short allow-list on this device: `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes` (the complete list of ranges to advertise; `[]` clears them, and an existing exit-node offer is kept). SSH, the web client, the hostname and update settings are not available to agents. Ranges are validated first (for example `192.168.1.5/24` is refused with the correct network address), the settings are read back afterwards, and anything that did not stick is reported. Offered routes and exit-node status still have to be approved in the Tailscale admin console; the app cannot do that (yet).
 

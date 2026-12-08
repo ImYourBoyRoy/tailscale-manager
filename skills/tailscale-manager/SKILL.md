@@ -39,6 +39,7 @@ curl -s http://127.0.0.1:46382/mcp \
 ```
 
 Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_dns_status`, `dns_query` (`name`, optional `type` A/AAAA/CNAME/MX/NS/PTR/SRV/TXT), `suggest_exit_node`, `run_netcheck`, `get_logs` (read-only); `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs` (change state; `set_prefs` accepts only `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes`). Only one account is connected at a time. Offered subnet routes and exit-node status need approval in the Tailscale admin console.
+Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_serve_config`, `suggest_exit_node`, `run_netcheck`, `get_logs` (read-only); `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy`, `serve_remove` (change state; `serve_proxy` shares a loopback service on the tailnet only, `serve_remove` stops one entry; agents can never enable Funnel, reset all, overwrite or touch public entries; `set_prefs` accepts only `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes`). Only one account is connected at a time. Offered subnet routes and exit-node status need approval in the Tailscale admin console.
 
 ## IPC commands (Tauri)
 
@@ -46,6 +47,9 @@ Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, 
 `tailscale_logout`, `generate_auth_url`, `grant_operator`, `get_lock_status`, `get_serve_status`, `get_funnel_status`,
 `send_file`, `receive_files` (moves waiting Taildrop files to Downloads; user-initiated only), `get_waiting_files` (read-only inbox listing), `get_favorites`, `set_favorite`, `ping_peer` (structured: latency, direct/relay), `forget_peer`, `check_update`, `upgrade_tailscale`,
 `get_dns_status`, `dns_query`, `create_bug_report` (UI only, never MCP; uploads nothing itself but marks logs Tailscale can read), `open_url` (https, or http for loopback), `set_tray_status`, `get_mcp_info`, `mcp_local_call`, `get_debug_logs`, `clear_debug_logs`.
+`serve_get`, `serve_add`, `serve_remove`, `serve_reset`, `serve_set_funnel` (Sharing page; logic in `serve.rs`),
+`send_file`, `ping_peer` (structured: latency, direct/relay), `forget_peer`, `check_update`, `upgrade_tailscale`,
+`open_url` (https only), `set_tray_status`, `get_mcp_info`, `mcp_local_call`, `get_debug_logs`, `clear_debug_logs`.
 
 ## Rules
 
@@ -53,6 +57,7 @@ Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, 
 - A control-server address (Headscale) is validated only by `control_server::validate_login_server` and passed as one `--login-server=` argument to `tailscale login`. Accounts on a custom server get no Tailscale admin-console links and no API live view; those decisions live in Rust (`AccountView.admin_console`, `live_view_blocked`), not in the web layer.
 - DNS output is parsed in `dns.rs` (JSON first, text second, raw last); never parse it in the web layer.
 - Never run `tailscale login`, `up`, `set`, `switch`, `logout` or `bugreport` against a real daemon while testing: use unit tests and stand-in scripts (`begin_login_with` takes the binary path).
+- Serve/Funnel changes go through `serve.rs` only (loopback targets, exact-URL confirmation for Funnel). Never add an MCP tool that enables Funnel or resets everything.
 - Use `tailscale set` for live preference changes, not `tailscale up` (which demands every non-default flag).
 - Open URLs through the `open_url` command; `window.open` does nothing inside a Tauri webview.
 - Never commit real tailnet data: the browser mock lives in `src/lib/mock.ts` and is fictional.

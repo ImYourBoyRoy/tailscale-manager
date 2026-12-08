@@ -632,3 +632,36 @@ pub async fn dns_query(name: String, record_type: Option<String>, app: AppHandle
 pub async fn create_bug_report(diagnose: bool, app: AppHandle, state: State<'_, AppState>) -> Res<crate::bugreport::BugReport> {
     TailscaleCli::bugreport(diagnose, Some(&app), &state.logger).await
 }
+
+// ---------------------------------------------------------------------------
+// Sharing (Tailscale Serve and Funnel): validation and planning live in serve.rs
+// ---------------------------------------------------------------------------
+
+/// What this device shares now (entries, Funnel state, Tailscale Services).
+#[tauri::command]
+pub async fn serve_get(app: AppHandle, state: State<'_, AppState>) -> Res<crate::serve::ServeView> {
+    crate::serve::view(Some(&app), &state.logger).await
+}
+
+/// Shares a local service on the tailnet only. Returns the refreshed list.
+#[tauri::command]
+pub async fn serve_add(request: crate::serve::AddRequest, app: AppHandle, state: State<'_, AppState>) -> Res<crate::serve::ServeView> {
+    crate::serve::add(&request, crate::serve::Actor::User, Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn serve_remove(entry: crate::serve::EntryRef, app: AppHandle, state: State<'_, AppState>) -> Res<crate::serve::ServeView> {
+    crate::serve::remove(&entry, crate::serve::Actor::User, Some(&app), &state.logger).await
+}
+
+/// Removes every Serve and Funnel entry (the UI asks for confirmation first).
+#[tauri::command]
+pub async fn serve_reset(app: AppHandle, state: State<'_, AppState>) -> Res<crate::serve::ServeView> {
+    crate::serve::reset(Some(&app), &state.logger).await
+}
+
+/// Turns Funnel (public internet) on or off for one entry. Enabling must echo the exact public URL.
+#[tauri::command]
+pub async fn serve_set_funnel(entry: crate::serve::EntryRef, enable: bool, confirm_url: Option<String>, app: AppHandle, state: State<'_, AppState>) -> Res<crate::serve::ServeView> {
+    crate::serve::set_funnel(&entry, enable, confirm_url.as_deref(), Some(&app), &state.logger).await
+}

@@ -463,3 +463,57 @@ export interface BugReport {
   id: string;
   diagnose: boolean;
 }
+
+// ----- Sharing (Tailscale Serve / Funnel); mirrors serve.rs -----
+
+export type ServeMode = 'https' | 'http' | 'tcp' | 'tls-terminated-tcp';
+export type ServeHandler = 'proxy' | 'file' | 'text' | 'redirect' | 'tcp';
+export type BackendScheme = 'http' | 'https' | 'https+insecure';
+
+export interface ServeEntry {
+  id: string;
+  mode: ServeMode;
+  /** Port on the tailnet side. */
+  port: number;
+  path: string | null;
+  host: string;
+  handler: ServeHandler;
+  /** What it points at (proxy URL, file path, text or host:port). */
+  target: string;
+  /** Where tailnet users reach it. */
+  url: string;
+  /** Exposed to the whole internet with Funnel. */
+  public: boolean;
+  /** Belongs to a running foreground `tailscale serve` session. */
+  foreground: boolean;
+  removable: boolean;
+  /** Why the app cannot switch Funnel for this entry (null: it can). */
+  funnel_blocked: string | null;
+}
+
+export interface ServeView {
+  entries: ServeEntry[];
+  services: string[];
+  public_count: number;
+  cli_version: string;
+  funnel_ports: number[];
+  /** What the last operation did, for a toast. */
+  notice?: string;
+}
+
+/** A request to share a local service on the tailnet. Validated in Rust. */
+export interface ServeAddRequest {
+  mode?: ServeMode;
+  target_port: number;
+  target_host?: string;
+  target_scheme?: BackendScheme;
+  external_port?: number;
+  path?: string;
+}
+
+/** Identifies an existing entry (taken from the list). */
+export interface ServeEntryRef {
+  mode: ServeMode;
+  port: number;
+  path: string | null;
+}

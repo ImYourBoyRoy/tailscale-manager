@@ -167,7 +167,7 @@ Needs a Headscale server you run yourself (a throwaway one on localhost or a lab
 - [ ] `Ctrl/Cmd + K` opens the command palette (`Ctrl` on Linux and Windows, `Cmd` on macOS); focus lands in the search box and `Esc` closes it and returns focus.
 - [ ] Typing "devices" lists **Go to Devices** and `Enter` opens it; the same works for every page.
 - [ ] **Connect Tailscale** / **Disconnect Tailscale** (the label follows the state), **Refresh status now**, **Switch to <account>** (when several accounts exist), **Copy this device's IP**, the theme commands and **Toggle debug console** each work.
-- [ ] `Ctrl/Cmd + 1` to `8` switch pages, `/` focuses the device search, and `Ctrl/Cmd + backtick` toggles the Debug console. On macOS confirm none of these conflict with a system shortcut.
+- [ ] `Ctrl/Cmd + 1` to `9` switch pages, `/` focuses the device search, and `Ctrl/Cmd + backtick` toggles the Debug console. On macOS confirm none of these conflict with a system shortcut.
 - [ ] The palette works with the keyboard alone, and a screen reader announces the list entries.
 
 ## 12. Notifications, launch at login, single instance, window state
@@ -230,6 +230,32 @@ Needs two releases: install the **older** release artifact first, then make the 
 - [ ] **Offline**: with no network, **Check now** shows "Could not reach GitHub" without hanging, and the automatic check stays silent.
 - [ ] **Not installable**: on a `.deb` / `.rpm` install the page explains that the package manager owns the files and offers **Open release page** (or, when the release carries a package for it, installs it after an administrator prompt); from a mounted macOS disk image it explains moving the app to Applications.
 - [ ] **No permission**: install the app in a folder you cannot write to (for example a system location as a standard user) and confirm the error says the app cannot replace itself, not a raw error.
+
+## 16. Sharing (Tailscale Serve and Funnel)
+
+Changes real Tailscale state. Start with `tailscale serve status` and note what is already shared: **do not run "Reset all" on a device whose shares you want to keep.** Only a single plain-HTTP add, list and remove was run on real hardware (Linux, Tailscale 1.106.4; see the CHANGELOG); everything else below has **not** been run for real. Use a throwaway local server for every target, for example `python3 -m http.server 18765 --bind 127.0.0.1`. The Sharing page needs Tailscale 1.60.0 or newer and, for HTTPS shares, HTTPS Certificates enabled in the admin console (DNS).
+
+Tailnet only:
+
+- [ ] **Empty state**: with nothing shared, the **Sharing** page shows "Nothing is shared"; `Ctrl/Cmd + 9` and the palette's **Go to Sharing** open it.
+- [ ] **Add**: **Share a service** with port `18765`, **Share as** HTTP, then open the shown address from another device on your tailnet. Expected: the directory listing loads; the row says **Tailnet only**; `tailscale serve status` agrees.
+- [ ] **Path and port**: add a second entry with path `/files` and, under **More options**, a shared port. The new row appears with the matching address; the first entry is unchanged.
+- [ ] **Not loopback**: the form offers only 127.0.0.1, localhost and [::1]; an MCP `serve_proxy` call with `target_host` `192.168.1.5` is refused before anything runs.
+- [ ] **Copy address** copies the exact URL; **Stop sharing** removes just that row (`tailscale serve status` agrees).
+- [ ] **Entries made on the command line** (`tailscale serve --bg 18765`, a path mount, `--tcp`) appear in the list with the right mode and target. An entry made with `tailscale serve` **without** `--bg` shows as a running session and cannot be removed from the app.
+- [ ] **Reset all** asks for confirmation, then empties the list (`tailscale serve status` says "No serve config").
+- [ ] **Errors read well**: on a tailnet without HTTPS Certificates enabled, adding an HTTPS share shows an actionable message (not raw CLI text); as a Linux user without operator permission the message points to the operator fix and no password prompt appears.
+- [ ] **Old client**: with a Tailscale older than 1.60.0 (if you can), the page says which version is needed.
+
+Funnel (public internet). Do this only on a throwaway service, and only if you accept it being public for a few minutes. Funnel also needs the `funnel` node attribute for this device in your tailnet policy.
+
+- [ ] Add an **HTTPS** share of `18765` on port 443. **Actions, Make public…** opens a dialog that names the exact public address, warns that anyone on the internet can reach it, and keeps **Make public** disabled until you flip the acknowledgement switch.
+- [ ] After confirming, the row shows a red **Public** badge and the banner at the top counts it. From a device **not** on your tailnet (a phone on mobile data), the address loads. `tailscale funnel status` agrees.
+- [ ] If the tailnet policy does not allow Funnel, the dialog shows the "node attribute" message and nothing becomes public.
+- [ ] **Make private** returns the entry to **Tailnet only**: the address no longer loads from outside the tailnet and `tailscale funnel status` shows nothing public. If the row stays **Public**, record the exact CLI version and `tailscale serve status --json`; the app reports "STILL PUBLIC" in that case.
+- [ ] Add an entry on port 8080: **Make public…** is not offered and the menu says Funnel only works on ports 443, 8443 and 10000.
+- [ ] With an entry public, an MCP `serve_proxy` to that port and an MCP `serve_remove` of that entry are both refused, and no MCP tool can enable Funnel.
+- [ ] **Clean up**: **Reset all**, then confirm `tailscale serve status` and `tailscale funnel status` are empty.
 
 ## Result summary (copy into an issue or PR)
 
