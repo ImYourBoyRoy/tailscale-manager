@@ -44,7 +44,7 @@ Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, 
 
 `get_tailscale_status`, `get_prefs`, `list_accounts`, `get_account_snapshots`, `switch_account`, `add_account`, `cancel_login`, `remove_account`, `set_account_label`, `get_netcheck`, `get_derp_regions`, `tailscale_up`, `tailscale_set`, `tailscale_down`,
 `tailscale_logout`, `generate_auth_url`, `grant_operator`, `get_lock_status`, `get_serve_status`, `get_funnel_status`,
-`send_file`, `ping_peer` (structured: latency, direct/relay), `forget_peer`, `check_update`, `upgrade_tailscale`,
+`send_file`, `receive_files` (moves waiting Taildrop files to Downloads; user-initiated only), `get_waiting_files` (read-only inbox listing), `get_favorites`, `set_favorite`, `ping_peer` (structured: latency, direct/relay), `forget_peer`, `check_update`, `upgrade_tailscale`,
 `open_url` (https only), `set_tray_status`, `get_mcp_info`, `mcp_local_call`, `get_debug_logs`, `clear_debug_logs`.
 
 ## Rules

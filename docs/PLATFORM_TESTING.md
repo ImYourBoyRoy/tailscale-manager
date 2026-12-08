@@ -80,6 +80,8 @@ Open the official Tailscale client (or `tailscale status`) next to the app.
 - [ ] A path or target with odd characters (a leading `-`, a name containing `;`) is **rejected** with an error, and nothing is sent.
 - [ ] **Receive**: send a file from another device to this one, then press **Receive files** on the Devices page. Expected: the file is moved into your Downloads folder (a name clash is renamed, not overwritten) and the app lists the received file names. Note any notification (may be N/A).
 
+- [ ] **Waiting-file awareness** (needs a second device): send a file to this device and do not receive it. Expected within about 30 s (4 s on Linux): one notification "1 file waiting from Taildrop", a **1 waiting** count on **Receive files**, a dot on the Devices navigation entry and **Receive 1 waiting file** in the tray menu. Send two more quickly: one batched notification, not three. The tray entry (or the button) receives them into Downloads and the count and tray entry disappear. Turn **Taildrop files** off under Notifications and confirm no notification. Never judged from fixtures: record whether the Debug console shows a LocalAPI read (Linux) or `debug localapi` CLI calls (macOS, Windows), and that no console window flashes on Windows.
+
 ## 7. Exit node
 
 Use a tailnet that has at least one exit node. Disconnecting will interrupt your own traffic.
@@ -90,6 +92,8 @@ Use a tailnet that has at least one exit node. Disconnecting will interrupt your
 - [ ] Toggle **local network access** while an exit node is active; LAN devices stay reachable when enabled.
 - [ ] **Suggest best node**: the result names a node from your list with a **Use it** button, and it matches `tailscale exit-node suggest`. With no suggestion available the app says so instead of failing. **Use it** behaves like **Use**.
 - [ ] The state shown matches `tailscale status` and the official client.
+
+- [ ] **Tray exit-node submenu** (macOS and Windows especially): **Exit node** lists up to 10 nodes, Tailscale's suggestion first and marked, offline ones greyed. Choosing one switches (check `tailscale status` and your public IP); the ticked entry follows; **None** clears; clicking the ticked entry does not leave a wrong tick. **Copy this device's IP** puts the address on the clipboard (Linux needs `wl-copy`, `xclip` or `xsel`; otherwise a notification shows the address).
 
 ## 8. Settings with live preferences
 
@@ -141,6 +145,8 @@ Needs at least two accounts you control. Use throwaway accounts where possible.
 - [ ] With two accounts signed in, the **Switch account** submenu lists both with the active one checked, and choosing the other switches (verify in the app and with `tailscale switch --list`).
 - [ ] Menu items update after a change made elsewhere (for example `tailscale down`) within about 30 seconds without opening the window.
 - [ ] Closing the window with the window button quits the app by default. Enable **Close to tray** under Settings, **This app** and confirm the window then hides and can be reopened from the tray (only test this where a tray is visible).
+
+- [ ] **Devices conveniences**: starring a device keeps it first across sorts and after a restart; the filter chips' counts match the rows; a device that runs Tailscale SSH (enable `tailscale set --ssh` on a peer) shows **Copy SSH command** in its row menu and the pasted `ssh <name>` connects. Not yet seen against a real peer: the status field `sshHostKeys` was confirmed only as a string in the Tailscale binary.
 
 ## 11. Command palette and shortcuts
 
