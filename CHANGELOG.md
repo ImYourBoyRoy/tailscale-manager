@@ -7,6 +7,14 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-08
+
+A large feature release. Everything below was tested with unit tests, fixtures and stand-in servers
+(and, where noted, read-only commands on a real Linux machine). **None of it has been run against a
+real Headscale server, the real Tailscale admin API, a real incoming Taildrop file, the tray menu
+or Funnel**, and macOS and Windows behaviour comes from CI only. Treat the admin, Sharing and
+control-server features as new.
+
 ### Added
 
 - **Taildrop awareness**: files waiting in this device's Taildrop inbox are detected (LocalAPI `GET /localapi/v0/files/` on Linux, otherwise `tailscale debug localapi GET /localapi/v0/files/`, read at most every 30 s) and announced with one desktop notification per arrival ("N files waiting from Taildrop", batched so a stream of files does not flood; new **Taildrop files** toggle under Notifications, on by default). The tray gets **Receive N waiting files**, the Devices page shows a count on **Receive files** and a dot on its navigation entry, and the command palette offers the same action. Detecting never moves a file; receiving stays your action.
