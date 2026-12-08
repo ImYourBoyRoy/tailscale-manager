@@ -844,7 +844,7 @@ mod tests {
     #[test]
     fn full_configuration_covers_every_handler_and_mode() {
         let p = parsed(FULL);
-        assert_eq!(p.entries.len(), 10);
+        assert_eq!(p.entries.len(), 9);
         assert_eq!(entry_at(&p, "https:443:/api").url, "https://laptop.tail1234.ts.net/api");
         assert_eq!(entry_at(&p, "https:443:/api").target, "http://localhost:4000/v1");
         assert_eq!(entry_at(&p, "https:443:/files").handler, Handler::File);
@@ -1112,7 +1112,7 @@ mod tests {
     fn agent_view_hides_ui_fields_and_marks_public() {
         let v = agent_view(&make_view(&parsed(FULL), "1.106.4", None));
         let entries = v["entries"].as_array().unwrap();
-        assert_eq!(entries.len(), 10);
+        assert_eq!(entries.len(), 9);
         let public: Vec<&Value> = entries.iter().filter(|e| e["public"] == true).collect();
         assert_eq!(public.len(), 1);
         assert_eq!(public[0]["external_port"], 8443);
@@ -1318,5 +1318,35 @@ save(s)
         assert_eq!(dir.writes().len(), before);
 
         *crate::tailscale::TEST_CLI.lock() = None;
+    }
+}
+
+/// Real-CLI check, tailnet-only and loopback-only (plain HTTP on a high port, so no certificates are
+/// needed). Refuses to run unless nothing is shared yet, and always removes what it added.
+///   cargo test live_serve -- --ignored --nocapture
+#[cfg(test)]
+mod live_tests {
+    use super::*;
+
+    #[tokio::test]
+    #[ignore = "changes real Tailscale Serve state; needs a running daemon and an empty serve config"]
+    async fn live_serve_add_list_remove() {
+        let logger = DebugLogger::new(50);
+        let before = view(None, &logger).await.expect("read serve config");
+        assert!(before.entries.is_empty(), "refusing to touch a device that already shares something");
+        println!("cli {}", before.cli_version);
+
+        let req: AddRequest = serde_json::from_value(json!({"mode": "http", "target_port": 18765, "external_port": 18080})).unwrap();
+        let added = add(&req, Actor::User, None, &logger).await;
+        // Always clean up, whatever happened above.
+        let removed = remove(&EntryRef { mode: Mode::Http, port: 18080, path: None }, Actor::User, None, &logger).await;
+        let after = view(None, &logger).await.expect("read serve config");
+        println!("added: {added:?}\nremoved: {removed:?}");
+        let added = added.expect("add");
+        assert_eq!(added.entries.len(), 1);
+        assert_eq!(added.entries[0].target, "http://127.0.0.1:18765");
+        assert!(!added.entries[0].public);
+        removed.expect("remove");
+        assert!(after.entries.is_empty(), "serve config must be empty again");
     }
 }

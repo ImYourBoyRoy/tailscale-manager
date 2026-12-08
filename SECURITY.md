@@ -73,6 +73,19 @@ design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   The web layer passes the secret to Rust once and never stores or logs it. The app only needs the
   `devices:core:read` scope and only lists devices. If no keychain provider is available the
   feature is unavailable; the secret is never written to a file instead.
+- **Accidental or agent-driven public exposure (Funnel).** Tailscale Funnel makes a service on this
+  device reachable by anyone on the internet, with no Tailscale account. The app and MCP tools
+  therefore treat it separately from tailnet-only Serve: only loopback targets (`localhost`,
+  `127.0.0.1`, `[::1]`) can be shared; Funnel can be switched on only from the app's Sharing page,
+  where Rust refuses unless the caller echoes the exact public URL it computed itself (the UI
+  shows it and requires an explicit acknowledgement); and **no MCP tool can enable Funnel, reset
+  everything, overwrite an existing entry, or change an entry or port that is already public**.
+  Funnel applies per port, so the dialog lists every entry on that port. Serve and Funnel
+  commands never use the elevation fallback, so a missing operator permission is reported, not
+  escalated. Every change re-reads the live configuration first and verifies the result
+  afterwards ("Make private" reports loudly if the entry is still public). This relies on the
+  tailnet's own gates (HTTPS certificates, the `funnel` node attribute) for authorisation; the app
+  cannot grant them.
 - **Secret leakage in logs.** `--auth-key` values are masked in the in-app debug log. The log is
   an in-memory ring buffer; it is not written to disk by the application.
 - **Account passwords.** The application never asks for, receives, or stores a Tailscale or
@@ -130,7 +143,9 @@ design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   would send that token to the squatter. Treat an unexpected "failed to bind" log line as a
   warning, and rotate the token (delete the `mcp-token` file while the app is closed).
 - **The token is a long-lived credential.** There is no automatic rotation. Anyone holding it can
-  use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`).
+  use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`,
+  `serve_proxy`, `serve_remove`). `serve_proxy` can expose any local port to your tailnet (never to
+  the internet), so tailnet access controls still matter.
 - **Unauthenticated liveness endpoint.** `GET /` returns the product name and version only.
 - **Unsigned builds.** Release artifacts are currently unsigned (see the README). Verify that you
   downloaded them from this repository's Releases page.

@@ -42,6 +42,7 @@ Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | `credentials.rs` | `CredentialStore` over the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service through a pure-Rust client). Blocking calls; callers use `spawn_blocking`. |
 | `diagnostics.rs` | Setup check: CLI present and recent enough (1.60.0 recommended), daemon reachable, permission to control it, sign-in state, operator, MCP port, keychain availability. |
 | `mcp_server.rs` | Embedded axum HTTP server on `127.0.0.1:46382`, auth guard (bearer token, `Origin` and `Host` checks), JSON-RPC dispatch, tool definitions, token creation, `write_private_file`, and the stdio transport. |
+| `serve.rs` | Tailscale Serve and Funnel. Pure functions: parse `serve status --json` into entries (HTTPS/HTTP proxies and path mounts, TCP and TLS-terminated TCP, file/text/redirect handlers, Funnel per host:port, foreground sessions, Services), strict validation (loopback targets only, ports, mount paths), argument builders, conflict planning, Funnel planning (exact public URL required), CLI version gate (1.60.0), and translation of CLI errors. Thin async wrappers run the CLI under a write lock, re-read, and verify. `Actor::Agent` (MCP) is a strict subset of `Actor::User` (app): no Funnel, no reset, no overwrite, no public entries. |
 | `tailscale_update.rs` | Tailscale client version check and upgrade through apt (Linux), Homebrew (macOS) or winget (Windows). |
 | `app_update.rs` | Updates of this app. Classifies the install (AppImage, macOS app, Windows installer, Linux package, disk image, development, other) to decide whether it can replace itself; checks the signed release manifest through `tauri-plugin-updater` (about twice a day, or on demand); downloads with progress and signature verification; installs and restarts; remembers skipped and announced versions (`app-update.json`) and a "just updated" marker so the window reopens after a restart; sends one notification per version and feeds the tray entry. Publishes one `AppUpdateState` through the `app-update` event; the UI never infers anything. Tested end to end against a local release server (tampered package, downgrade attempt, unreachable server). |
 | `debug_logger.rs` | `DebugLogger`: 500-entry in-memory ring buffer; emits `debug-log-event`. |
@@ -54,8 +55,8 @@ Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | Path | Role |
 | --- | --- |
 | `main.ts`, `App.svelte` | Mounts the app; shell with navigation, theme switch, global shortcuts, debug console toggle. |
-| `lib/nav.ts` | The page list shared by the sidebar, `Ctrl/Cmd 1-8` shortcuts and the command palette. |
-| `lib/views/` | One file per page: `Overview`, `Devices`, `ExitNodes`, `Settings`, `Network`, `Accounts`, `Updates`, `Agents`. |
+| `lib/nav.ts` | The page list shared by the sidebar, `Ctrl/Cmd 1-9` shortcuts and the command palette. |
+| `lib/views/` | One file per page: `Overview`, `Devices`, `ExitNodes`, `Settings`, `Network`, `Accounts`, `Updates`, `Agents`, `Sharing`. |
 | `lib/ui/` | Reusable pieces: `Dialog` (native `<dialog>`), `Menu`, `Toggle`, `Toasts`, `CopyButton`, `PageHeader`, `DebugConsole`, `AccountSwitcher`, `BrandMark`, `CommandPalette` (`Ctrl/Cmd K`), `SetupCheck`, `AppSettingsCard` ("This app"). |
 | `lib/state/` | Svelte 5 rune state: `app.svelte.ts` (status, theme, navigation, debug panel) and `toast.svelte.ts`. Status arrives from the `status-update` event; a 15 s watchdog refresh covers a stalled monitor, and accounts are re-read about every 30 s. |
 | `lib/tauriApi.ts` | The only place that calls `invoke()` and `listen()`. Serves `mock.ts` data when not running inside Tauri. |
@@ -84,6 +85,7 @@ flowchart LR
     CMD --> SET["settings.rs"]
     CMD --> UPD["tailscale_update.rs"]
     CMD --> APPUPD["app_update.rs"]
+    CMD --> SERVE["serve.rs (Serve / Funnel rules)"] --> CLI
     CMD --> DIAG["diagnostics.rs"]
     CMD --> TSAPI["tsapi.rs (read-only API client)"]
     CMD --> CRED["credentials.rs"]
@@ -125,7 +127,7 @@ snapshot with `source = "api"`, which the Devices and Accounts pages label "via 
 
 ## IPC commands
 
-Generated from the `#[tauri::command]` functions in `src-tauri/src/commands.rs` (40 commands, all
+Generated from the `#[tauri::command]` functions in `src-tauri/src/commands.rs` (45 commands, all
 registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes arguments in camelCase
 (`filePath`); Tauri maps them to the snake_case parameters below. Fallible commands return
 `Result<T, String>`; the error string is shown to the user.
@@ -178,6 +180,11 @@ registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes argum
 | `clear_debug_logs` | none | none | Clears the ring buffer. |
 | `get_mcp_info` | none | `McpInfo` (endpoint, port, token, listening, error) | What the AI agents page shows. |
 | `mcp_local_call` | `method`, `params?` | JSON-RPC response | Runs a JSON-RPC request in process for the tool tester (no HTTP, no token). |
+| `serve_get` | none | `ServeView` | `tailscale version` and `serve status --json`, parsed in `serve.rs`. |
+| `serve_add` | `request: AddRequest` | `ServeView` | Validated `tailscale serve --yes --bg --<mode>=<port> [--set-path=<p>] <loopback target>`; tailnet only. |
+| `serve_remove` | `entry: EntryRef` | `ServeView` | `tailscale serve --yes --<mode>=<port> [--set-path=<p>] off`. |
+| `serve_reset` | none | `ServeView` | `tailscale serve reset` (the UI asks first). |
+| `serve_set_funnel` | `entry`, `enable`, `confirm_url?` | `ServeView` | Enable: `tailscale funnel --yes --bg --https=<port> ... <target>`, only when `confirm_url` equals the computed public address. Disable: re-applies the entry with `serve`. Both are read back and verified. |
 
 To regenerate this list after a change:
 
@@ -192,8 +199,9 @@ grep -A2 '#\[tauri::command\]' src-tauri/src/commands.rs | grep -E 'fn [a-z_]+'
 - stdio: `tailscale-manager --mcp-stdio` serves the same JSON-RPC methods over stdin/stdout, one
   message per line, with no window and no token (the parent process owns the pipes). On a Windows
   release build, which has no console, use the HTTP endpoint instead.
-- Read-only tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
-- Write tools: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`.
+- Read-only tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_serve_config`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
+- Write tools: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy`, `serve_remove`. No tool exposes Funnel or reset-all; a test asserts it.
+- `serve.rs` holds the rules for the Serve tools (see its module row); `mcp_server.rs` passes `Actor::Agent`.
 - `tools/list` is the single source of the tool list. Every entry carries the standard `annotations.readOnlyHint`; the AI agents page reads it instead of keeping its own copy.
 - `agent_tools.rs` holds the pure rules (no I/O): which settings `set_prefs` may change (an allow-list), CIDR validation, merging requested subnet routes with an existing exit-node offer (`--advertise-routes` replaces the whole list), the read-back comparison, and the presentation of preferences and routes. `mcp_server.rs` only runs the CLI calls around them.
 

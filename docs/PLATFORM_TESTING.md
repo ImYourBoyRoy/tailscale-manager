@@ -213,7 +213,7 @@ Needs two releases: install the **older** release artifact first, then make the 
 
 ## 16. Sharing (Tailscale Serve and Funnel)
 
-Changes real Tailscale state. Start with `tailscale serve status` and note what is already shared: **do not run "Reset all" on a device whose shares you want to keep.** The tailnet-only steps were run once on a Linux machine with a throwaway local server (see the CHANGELOG); everything else below has **not** been run on real hardware. Use a throwaway local server for every target, for example `python3 -m http.server 18765 --bind 127.0.0.1`. The Sharing page needs Tailscale 1.60.0 or newer and, for HTTPS shares, HTTPS Certificates enabled in the admin console (DNS).
+Changes real Tailscale state. Start with `tailscale serve status` and note what is already shared: **do not run "Reset all" on a device whose shares you want to keep.** Only a single plain-HTTP add, list and remove was run on real hardware (Linux, Tailscale 1.106.4; see the CHANGELOG); everything else below has **not** been run for real. Use a throwaway local server for every target, for example `python3 -m http.server 18765 --bind 127.0.0.1`. The Sharing page needs Tailscale 1.60.0 or newer and, for HTTPS shares, HTTPS Certificates enabled in the admin console (DNS).
 
 Tailnet only:
 
