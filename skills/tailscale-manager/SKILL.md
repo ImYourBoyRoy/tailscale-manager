@@ -38,18 +38,21 @@ curl -s http://127.0.0.1:46382/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_status","arguments":{}}}'
 ```
 
-Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs` (read-only); `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs` (change state; `set_prefs` accepts only `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes`). Only one account is connected at a time. Offered subnet routes and exit-node status need approval in the Tailscale admin console.
+Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_dns_status`, `dns_query` (`name`, optional `type` A/AAAA/CNAME/MX/NS/PTR/SRV/TXT), `suggest_exit_node`, `run_netcheck`, `get_logs` (read-only); `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs` (change state; `set_prefs` accepts only `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes`). Only one account is connected at a time. Offered subnet routes and exit-node status need approval in the Tailscale admin console.
 
 ## IPC commands (Tauri)
 
 `get_tailscale_status`, `get_prefs`, `list_accounts`, `get_account_snapshots`, `switch_account`, `add_account`, `cancel_login`, `remove_account`, `set_account_label`, `get_netcheck`, `get_derp_regions`, `tailscale_up`, `tailscale_set`, `tailscale_down`,
 `tailscale_logout`, `generate_auth_url`, `grant_operator`, `get_lock_status`, `get_serve_status`, `get_funnel_status`,
 `send_file`, `ping_peer` (structured: latency, direct/relay), `forget_peer`, `check_update`, `upgrade_tailscale`,
-`open_url` (https only), `set_tray_status`, `get_mcp_info`, `mcp_local_call`, `get_debug_logs`, `clear_debug_logs`.
+`get_dns_status`, `dns_query`, `create_bug_report` (UI only, never MCP; uploads nothing itself but marks logs Tailscale can read), `open_url` (https, or http for loopback), `set_tray_status`, `get_mcp_info`, `mcp_local_call`, `get_debug_logs`, `clear_debug_logs`.
 
 ## Rules
 
 - Never build a CLI command from unvalidated input: use `validate_target` / `validate_charset` in `tailscale.rs`.
+- A control-server address (Headscale) is validated only by `control_server::validate_login_server` and passed as one `--login-server=` argument to `tailscale login`. Accounts on a custom server get no Tailscale admin-console links and no API live view; those decisions live in Rust (`AccountView.admin_console`, `live_view_blocked`), not in the web layer.
+- DNS output is parsed in `dns.rs` (JSON first, text second, raw last); never parse it in the web layer.
+- Never run `tailscale login`, `up`, `set`, `switch`, `logout` or `bugreport` against a real daemon while testing: use unit tests and stand-in scripts (`begin_login_with` takes the binary path).
 - Use `tailscale set` for live preference changes, not `tailscale up` (which demands every non-default flag).
 - Open URLs through the `open_url` command; `window.open` does nothing inside a Tauri webview.
 - Never commit real tailnet data: the browser mock lives in `src/lib/mock.ts` and is fictional.

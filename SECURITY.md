@@ -138,6 +138,9 @@ design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   only Linux has been exercised on real hardware so far (see
   [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md)). The macOS and Windows elevation paths, the
   Windows token-file permissions, and the keychain integration on every platform are untested.
+- **Custom control servers.** The address you enter for `tailscale login --login-server` is validated strictly (https, or http for loopback only; no credentials, path or whitespace) and passed as a single argument, never through a shell. A sign-in link the client prints is opened automatically only when it points at that same host; otherwise it is shown but not opened. The app cannot judge whether a server you choose is trustworthy: it will see your device's traffic metadata and can add devices to your network. Behaviour against a real Headscale server has not been tested.
+- **Bug report IDs.** `tailscale bugreport` writes a marker into the diagnostic logs of the Tailscale client; whether those logs are uploaded to Tailscale is a setting of the client, not of this app. The app runs it only after a confirmation click and exposes it to agents nowhere. It has not been run against a real daemon by the author.
+- **DNS lookups** go to Tailscale's own resolver (100.100.100.100) and may be visible to the resolvers configured for your tailnet. Names and record types are validated before they reach the CLI.
 - **Credential scope is your responsibility.** The app cannot stop you pasting a token with broader
   scope than needed. Create a read-only credential (an OAuth client limited to `devices:core:read`
   does not expire; API access tokens expire after at most 90 days), and revoke it in the admin
