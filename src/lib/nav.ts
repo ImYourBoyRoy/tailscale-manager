@@ -1,7 +1,7 @@
 // ./src/lib/nav.ts
 /* The pages of the app: one list shared by the sidebar, keyboard shortcuts and the command palette. */
 
-import { Activity, Bot, Download, Globe, LayoutDashboard, Monitor, Settings as SettingsIcon, Share2, UserRound } from '@lucide/svelte';
+import { Activity, Bot, Download, Globe, LayoutDashboard, Monitor, ScrollText, Settings as SettingsIcon, Share2, UserRound } from '@lucide/svelte';
 import type { ViewId } from './state/app.svelte';
 
 export interface NavItem {
@@ -19,5 +19,6 @@ export const NAV: NavItem[] = [
   { id: 'account', label: 'Accounts', icon: UserRound },
   { id: 'updates', label: 'Updates', icon: Download },
   { id: 'agents', label: 'AI agents', icon: Bot },
-  { id: 'sharing', label: 'Sharing', icon: Share2 }
+  { id: 'sharing', label: 'Sharing', icon: Share2 },
+  { id: 'policy', label: 'Policy', icon: ScrollText }
 ];

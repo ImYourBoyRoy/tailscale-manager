@@ -58,12 +58,13 @@ export type ViewId =
   | 'account'
   | 'updates'
   | 'agents'
-  | 'sharing';
+  | 'sharing'
+  | 'policy';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
 export type PeerPath = 'direct' | 'relay' | 'idle' | 'offline';
 
-const VIEWS: ViewId[] = ['overview', 'devices', 'exitnodes', 'settings', 'network', 'account', 'updates', 'agents', 'sharing'];
+const VIEWS: ViewId[] = ['overview', 'devices', 'exitnodes', 'settings', 'network', 'account', 'updates', 'agents', 'sharing', 'policy'];
 
 function load(key: string): string | null {
   try {

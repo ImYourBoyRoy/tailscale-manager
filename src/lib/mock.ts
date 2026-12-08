@@ -7,6 +7,15 @@
 import type {
   AccountSnapshot,
   AccountView,
+  AdminCheck,
+  AdminDevice,
+  AdminDevices,
+  AdminSettings,
+  ApplyResult,
+  PendingPolicy,
+  PolicyView,
+  RouteApproval,
+  ScopeRow,
   AppSettings,
   AppSettingsView,
   AppUpdateState,
@@ -532,7 +541,12 @@ export function mockMcpTools(): McpTool[] {
     { name: 'set_prefs', description: "WRITE: change this device's settings (routes, DNS, exit-node offer).", annotations: write },
     { name: 'get_serve_config', description: 'Structured list of what this device shares with Tailscale Serve.', annotations: read },
     { name: 'serve_proxy', description: 'WRITE: share a LOCAL service with the other devices on your tailnet (tailnet only; never public).', inputSchema: { properties: { target_port: { type: 'integer' } }, required: ['target_port'] }, annotations: write },
-    { name: 'serve_remove', description: 'WRITE: stop sharing one entry from get_serve_config.', inputSchema: { properties: { mode: { type: 'string' }, port: { type: 'integer' } }, required: ['mode', 'port'] }, annotations: write }
+    { name: 'serve_remove', description: 'WRITE: stop sharing one entry from get_serve_config.', inputSchema: { properties: { mode: { type: 'string' }, port: { type: 'integer' } }, required: ['mode', 'port'] }, annotations: write },
+    { name: 'list_admin_devices', description: 'Devices read through the Tailscale API with the admin credential: advertised versus approved subnet routes, tags, authorization. Needs "read" turned on for the account.', inputSchema: { properties: { account: { type: 'string' } } }, annotations: read },
+    { name: 'get_policy', description: "The tailnet's policy file as text, plus its ETag. Needs \"read\" turned on for the account.", inputSchema: { properties: { account: { type: 'string' } } }, annotations: read },
+    { name: 'validate_policy', description: 'Ask Tailscale whether a policy is valid, without changing anything.', inputSchema: { properties: { policy: { type: 'string' }, account: { type: 'string' } }, required: ['policy'] }, annotations: read },
+    { name: 'approve_routes', description: 'WRITE: approve subnet routes or an exit-node offer that a device currently advertises. Anything it does not advertise is refused.', inputSchema: { properties: { device: { type: 'string' }, routes: { type: 'array' }, account: { type: 'string' } }, required: ['device', 'routes'] }, annotations: write },
+    { name: 'propose_policy', description: 'WRITE: file a policy change as PENDING. It is NOT applied: a person approves it in the app window.', inputSchema: { properties: { policy: { type: 'string' }, note: { type: 'string' }, account: { type: 'string' } }, required: ['policy'] }, annotations: write }
   ];
 }
 
@@ -647,4 +661,145 @@ export const mockServeSetFunnel = (ref: ServeEntryRef, enable: boolean, confirmU
   if (enable && confirmUrl !== entry.url) throw `Confirmation does not match the public address ${entry.url}. Nothing was changed.`;
   serveEntries = serveEntries.map((e) => (e.port === entry.port ? { ...e, public: enable } : e));
   return serveSnapshot(enable ? `${entry.url} is now public on the internet.` : `${entry.url} is now tailnet-only.`);
+};
+
+// ---- Admin layer stand-ins (fictional data; nothing here talks to Tailscale) ----
+
+const adminOff: AdminSettings = { credential: false, read: false, approve_routes: false, propose_policy: false, devices: false };
+const adminFlags: Record<string, AdminSettings> = {
+  'acme-labs.org|alex@acme-labs.org': { credential: true, read: true, approve_routes: true, propose_policy: true, devices: false }
+};
+const mockPolicyText = `{
+  // Everyone can reach everything: tighten before adding guests.
+  "acls": [
+    {"action": "accept", "src": ["*"], "dst": ["*:*"]}
+  ]
+}
+`;
+const mockProposedText = `{
+  // Everyone can reach everything: tighten before adding guests.
+  "acls": [
+    {"action": "accept", "src": ["autogroup:member"], "dst": ["*:*"]},
+    {"action": "accept", "src": ["tag:ci"], "dst": ["tag:server:22,443"]}
+  ],
+  "tagOwners": {"tag:ci": ["autogroup:admin"], "tag:server": ["autogroup:admin"]}
+}
+`;
+let adminPending: Record<string, PendingPolicy | null> = {
+  'acme-labs.org|alex@acme-labs.org': {
+    id: 'a1b2c3d4e5f60718',
+    account_key: 'acme-labs.org|alex@acme-labs.org',
+    proposed_at: Date.now() - 12 * 60_000,
+    note: 'Limit CI to SSH and HTTPS on tagged servers; members keep full access.',
+    policy: mockProposedText,
+    base_etag: '"9f3a"',
+    stale: false,
+    diff: {
+      added: 6,
+      removed: 1,
+      lines: [
+        { op: 'ctx', text: '{' },
+        { op: 'ctx', text: '  // Everyone can reach everything: tighten before adding guests.' },
+        { op: 'ctx', text: '  "acls": [' },
+        { op: 'del', text: '    {"action": "accept", "src": ["*"], "dst": ["*:*"]}' },
+        { op: 'add', text: '    {"action": "accept", "src": ["autogroup:member"], "dst": ["*:*"]},' },
+        { op: 'add', text: '    {"action": "accept", "src": ["tag:ci"], "dst": ["tag:server:22,443"]}' },
+        { op: 'ctx', text: '  ]' },
+        { op: 'add', text: '  ,"tagOwners": {"tag:ci": ["autogroup:admin"], "tag:server": ["autogroup:admin"]}' },
+        { op: 'ctx', text: '}' }
+      ]
+    }
+  }
+};
+
+export const mockAdminScopes = (): ScopeRow[] => [
+  { capability: 'read', scopes: ['devices:core:read', 'devices:routes:read', 'policy_file:read'] },
+  { capability: 'approve_routes', scopes: ['devices:routes'] },
+  { capability: 'propose_policy', scopes: ['policy_file:read', 'policy_file'] },
+  { capability: 'devices', scopes: ['devices:core', 'auth_keys'] }
+];
+export const mockAdminSettings =(): Record<string, AdminSettings> => ({ ...adminFlags });
+export const mockSetAdminCredential = (key: string): AdminCheck => {
+  adminFlags[key] = { ...adminOff, credential: true };
+  return mockAdminCheck();
+};
+export const mockRemoveAdminCredential = (key: string) => {
+  delete adminFlags[key];
+  adminPending[key] = null;
+};
+export const mockSetAdminCapabilities = (key: string, caps: Omit<AdminSettings, 'credential'>): AdminSettings => {
+  const next: AdminSettings = { credential: true, ...caps };
+  if (!next.read) Object.assign(next, { approve_routes: false, propose_policy: false, devices: false });
+  adminFlags[key] = next;
+  return next;
+};
+export const mockAdminCheck = (): AdminCheck => ({
+  kind: 'oauth_client',
+  device_count: 4,
+  granted_scopes: ['devices:core:read', 'devices:routes', 'policy_file:read'],
+  checks: [
+    { capability: 'read', scope: 'devices:core:read', ok: true, message: 'works' },
+    { capability: 'read', scope: 'devices:routes:read', ok: true, message: 'works' },
+    { capability: 'read', scope: 'policy_file:read', ok: true, message: 'works' },
+    { capability: 'approve_routes', scope: 'devices:routes', ok: true, message: "Listed in the OAuth client's scopes." },
+    { capability: 'propose_policy', scope: 'policy_file', ok: false, message: "Not listed in the OAuth client's scopes." },
+    { capability: 'devices', scope: 'devices:core', ok: false, message: "Not listed in the OAuth client's scopes." },
+    { capability: 'devices', scope: 'auth_keys', ok: false, message: "Not listed in the OAuth client's scopes." }
+  ]
+});
+
+let adminRoutes: Record<string, string[]> = { nROUTER: ['192.168.50.0/24'] };
+export const mockAdminDevices = (key: string): AdminDevices => {
+  const def = accountDefs.find((d) => keyOf(d) === key) ?? accountDefs[0];
+  const peers = Object.values(def.build().Peer ?? {});
+  const devices: AdminDevice[] = peers.map((p, i) => {
+    const router = i === 0;
+    const advertised = router ? ['192.168.50.0/24', '10.77.0.0/16', '0.0.0.0/0', '::/0'] : (p.PrimaryRoutes ?? []);
+    const enabled = router ? (adminRoutes.nROUTER ?? []) : advertised;
+    const pending = advertised.filter((r) => !enabled.includes(r));
+    return {
+      node_id: router ? 'nROUTER' : `nPEER${i}`,
+      name: p.DNSName.replace(/\.$/, ''),
+      hostname: p.HostName,
+      addresses: p.TailscaleIPs ?? [],
+      os: p.OS,
+      user: def.account,
+      tags: p.Tags ?? [],
+      authorized: true,
+      online: p.Online === true,
+      key_expiry_disabled: false,
+      key_expires: p.KeyExpiry ?? null,
+      advertised_routes: advertised,
+      enabled_routes: enabled,
+      pending_routes: pending,
+      exit_node: !advertised.includes('0.0.0.0/0') ? 'none' : pending.includes('0.0.0.0/0') ? 'pending' : 'approved'
+    };
+  });
+  return { account: key, devices };
+};
+export const mockApproveRoutes = (key: string, device: string, routes: string[]): RouteApproval => {
+  const dev = mockAdminDevices(key).devices.find((d) => d.node_id === device || d.name === device || d.hostname === device);
+  if (!dev) throw new Error(`No device matches '${device}'.`);
+  const bad = routes.filter((r) => !dev.advertised_routes.includes(r));
+  if (bad.length) throw new Error(`Refused: ${bad.join(', ')} is not advertised by this device, and only advertised routes can be approved.`);
+  if (dev.node_id === 'nROUTER') adminRoutes.nROUTER = [...new Set([...(adminRoutes.nROUTER ?? []), ...routes])];
+  return {
+    account: key,
+    device: dev.name,
+    approved_now: routes,
+    already_approved: [],
+    advertised_routes: dev.advertised_routes,
+    enabled_routes: adminRoutes.nROUTER ?? [],
+    message: 'Approved.'
+  };
+};
+export const mockPolicy = (key: string): PolicyView => ({ account: key, etag: '"9f3a"', policy: mockPolicyText });
+export const mockPending = (key: string): PendingPolicy | null => adminPending[key] ?? null;
+export const mockPendingAccounts = (): string[] => Object.entries(adminPending).filter(([, v]) => v).map(([k]) => k);
+export const mockRejectPending = (key: string) => {
+  adminPending[key] = null;
+};
+export const mockApplyPending = (key: string): ApplyResult => {
+  adminPending[key] = null;
+  return { backup: '~/.local/share/com.imyourboyroy.tailscale-manager/policy-backups/preview.hujson', new_etag: '"a77c"' };
 };

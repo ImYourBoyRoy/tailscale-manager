@@ -40,6 +40,15 @@ curl -s http://127.0.0.1:46382/mcp \
 
 Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_dns_status`, `dns_query` (`name`, optional `type` A/AAAA/CNAME/MX/NS/PTR/SRV/TXT), `suggest_exit_node`, `run_netcheck`, `get_logs` (read-only); `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs` (change state; `set_prefs` accepts only `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes`). Only one account is connected at a time. Offered subnet routes and exit-node status need approval in the Tailscale admin console.
 Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_serve_config`, `suggest_exit_node`, `run_netcheck`, `get_logs` (read-only); `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy`, `serve_remove` (change state; `serve_proxy` shares a loopback service on the tailnet only, `serve_remove` stops one entry; agents can never enable Funnel, reset all, overwrite or touch public entries; `set_prefs` accepts only `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes`). Only one account is connected at a time. Offered subnet routes and exit-node status need approval in the Tailscale admin console.
+Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs` (read-only); `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs` (change state; `set_prefs` accepts only `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes`). Admin layer (per account, opt-in; see "Admin API layer" below): `list_admin_devices`, `get_policy`, `validate_policy` (read-only) and `approve_routes`, `propose_policy` (change state). Only one account is connected at a time. Offered subnet routes and exit-node status need approval: by the user in the admin console or the Devices page, or by an agent with `approve_routes` when "Approve routes" is on for that account.
+
+## Admin API layer
+
+- Pure rules in `admin_logic.rs` (capabilities, route-subset planning, ETag, diff, backup naming, auth-key request); HTTP in `tsadmin.rs`; files in `admin_store.rs` (`policy-pending.json`, `policy-backups/`); orchestration in `admin.rs`: `AdminHub` (everything, held by the IPC commands only) and `AgentAdmin` (the only type `mcp_server.rs` may hold: list devices, get/validate/propose policy, approve routes).
+- The MCP server must never gain a way to apply a policy, delete/expire/authorize a device, set tags or create an auth key. A test scans `mcp_server.rs` for those names; keep it green.
+- Credential: keychain entry `admin-access|<account key>`, separate from the live-view one. Never log, serialize or return it. Capability flags (not secrets) live in `accounts.json`.
+- Every operation calls `require(cap)` before touching the keychain or network. Apply order: capability, proposal id, re-read policy, refuse if ETag moved, write backup (abort on error), POST with `If-Match`, clear pending.
+- Tests use the in-process fake server in `fake_http.rs`; never call api.tailscale.com with writes from tests or experiments.
 
 ## IPC commands (Tauri)
 
@@ -49,7 +58,7 @@ Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, 
 `get_dns_status`, `dns_query`, `create_bug_report` (UI only, never MCP; uploads nothing itself but marks logs Tailscale can read), `open_url` (https, or http for loopback), `set_tray_status`, `get_mcp_info`, `mcp_local_call`, `get_debug_logs`, `clear_debug_logs`.
 `serve_get`, `serve_add`, `serve_remove`, `serve_reset`, `serve_set_funnel` (Sharing page; logic in `serve.rs`),
 `send_file`, `ping_peer` (structured: latency, direct/relay), `forget_peer`, `check_update`, `upgrade_tailscale`,
-`open_url` (https only), `set_tray_status`, `get_mcp_info`, `mcp_local_call`, `get_debug_logs`, `clear_debug_logs`.
+`open_url` (https only), the admin layer (`get_admin_settings`, `get_admin_scopes`, `set_admin_credential`, `remove_admin_credential`, `set_admin_capabilities`, `check_admin_access`, `admin_list_devices`, `admin_approve_routes`, `admin_get_policy`, `admin_validate_policy`, `admin_get_pending`, `admin_pending_accounts`, `admin_reject_pending`, `admin_apply_pending`, `admin_authorize_device`, `admin_expire_device`, `admin_delete_device`, `admin_set_device_tags`, `admin_create_auth_key`), `set_tray_status`, `get_mcp_info`, `mcp_local_call`, `get_debug_logs`, `clear_debug_logs`.
 
 ## Rules
 

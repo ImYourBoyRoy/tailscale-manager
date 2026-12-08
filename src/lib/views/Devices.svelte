@@ -11,6 +11,7 @@
   import { formatBytes, formatLatency, isUnset, keyExpiry, osLabel, relativeTime, shortName } from '../format';
   import type { AccountView, PingResult, SnapshotPeer, TailscalePeer } from '../types';
   import CopyButton from '../ui/CopyButton.svelte';
+  import DeviceAdminPanel from '../ui/DeviceAdminPanel.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import Menu from '../ui/Menu.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
@@ -452,6 +453,8 @@
       <dd>{live.NoFileSharingReason ? live.NoFileSharingReason : live.TaildropTarget === 1 ? 'Available' : 'Available when online'}</dd>
       {/if}
     </dl>
+
+    <DeviceAdminPanel accountKey={live._stale ? owner?.key : tailnet.activeAccount?.key} dnsName={live.DNSName} ondeleted={() => (selected = null)} />
 
     {#if pingResult || pinging}
       <div class="banner {pingResult?.error ? 'danger' : pingResult?.path === 'relay' ? 'warn' : 'info'}" role="status">

@@ -15,6 +15,7 @@
  */
 
 use crate::control_server::{AdminConsole, ControlServer, admin_console, describe, live_view_blocked, normalize_reported};
+use crate::admin_logic::AdminSettings;
 use crate::mcp_server::write_private_file;
 use crate::tailscale::{TailscalePeer, TailscaleStatus};
 use parking_lot::Mutex;
@@ -114,6 +115,9 @@ struct AccountRecord {
     /// The control server last seen for this account while it was connected (normalised). Absent until observed.
     #[serde(default)]
     control_url: Option<String>,
+    /// Admin layer: whether an admin credential exists and which capabilities are on (flags only).
+    #[serde(default)]
+    admin: AdminSettings,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -347,6 +351,31 @@ impl AccountStore {
         self.persist(&data)
     }
 
+    /// Admin-layer flags of one account (all off when nothing is stored).
+    pub fn admin_settings(&self, key: &str) -> AdminSettings {
+        self.data.lock().accounts.get(key).map(|r| r.admin.normalized()).unwrap_or_default()
+    }
+
+    /// Stores the admin-layer flags of one account (normalised: no capability without a credential
+    /// and "read"). Flags only; the credential itself is in the OS keychain.
+    pub fn set_admin_settings(&self, key: &str, settings: AdminSettings) -> Result<AdminSettings, String> {
+        let settings = settings.normalized();
+        let mut data = self.data.lock();
+        data.version = 1;
+        data.accounts.entry(key.to_string()).or_default().admin = settings;
+        self.persist(&data)?;
+        Ok(settings)
+    }
+
+    /// Every account with admin flags that say a credential exists, and those flags.
+    pub fn admin_accounts(&self) -> Vec<(String, AdminSettings)> {
+        let data = self.data.lock();
+        let mut v: Vec<(String, AdminSettings)> =
+            data.accounts.iter().filter(|(_, r)| r.admin.credential).map(|(k, r)| (k.clone(), r.admin.normalized())).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
+    }
+
     /// Stores a device list read through the API as the account's snapshot.
     pub fn save_api_snapshot(&self, key: &str, tailnet: &str, account: &str, peers: Vec<SnapshotPeer>) -> Result<(), String> {
         let mut data = self.data.lock();
@@ -461,6 +490,28 @@ mod tests {
         assert!(again.views(&profiles)[0].label.is_none(), "blank label clears it");
         again.forget("example.com|me@example.com").unwrap();
         assert!(again.snapshots().is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn admin_flags_persist_normalised_and_old_files_still_load() {
+        let path = temp_path("admin-flags.json");
+        // An accounts.json written before the admin layer existed has no `admin` field.
+        std::fs::write(&path, r#"{"version":1,"accounts":{"a.org|x@a.org":{"label":"A"}}}"#).unwrap();
+        let store = AccountStore::load(Some(path.clone()));
+        assert_eq!(store.admin_settings("a.org|x@a.org"), AdminSettings::default());
+        assert!(store.admin_accounts().is_empty());
+
+        // Capabilities without a credential are dropped; with one they are kept and persisted.
+        let want = AdminSettings { credential: false, read: true, approve_routes: true, propose_policy: true, devices: true };
+        assert_eq!(store.set_admin_settings("a.org|x@a.org", want).unwrap(), AdminSettings::default());
+        let on = AdminSettings { credential: true, read: true, approve_routes: true, propose_policy: false, devices: false };
+        store.set_admin_settings("a.org|x@a.org", on).unwrap();
+        let again = AccountStore::load(Some(path.clone()));
+        assert_eq!(again.admin_settings("a.org|x@a.org"), on);
+        assert_eq!(again.admin_accounts().len(), 1);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("approve_routes") && !text.to_lowercase().contains("secret"));
         let _ = std::fs::remove_file(&path);
     }
 

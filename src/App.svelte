@@ -19,6 +19,8 @@
   import Updates from './lib/views/Updates.svelte';
   import Agents from './lib/views/Agents.svelte';
   import Sharing from './lib/views/Sharing.svelte';
+  import Policy from './lib/views/Policy.svelte';
+  import { admin } from './lib/state/admin.svelte';
 
   const THEMES = [
     ['system', 'System theme', SunMoon],
@@ -83,6 +85,7 @@
             {/if}
             {#if item.id === 'devices' && tailnet.filesWaiting.length}<span class="attention" role="img" aria-label="{tailnet.filesWaiting.length} Taildrop {tailnet.filesWaiting.length === 1 ? 'file is' : 'files are'} waiting"></span>{/if}
             {#if item.id === 'updates' && tailnet.updateAttention}<span class="attention" role="img" aria-label="An update is waiting"></span>{/if}
+            {#if item.id === 'policy' && admin.pending.length}<span class="attention" role="img" aria-label="A policy change is waiting for approval"></span>{/if}
           </button>
         </li>
       {/each}
@@ -137,6 +140,7 @@
       {:else if tailnet.view === 'updates'}<Updates />
       {:else if tailnet.view === 'agents'}<Agents />
       {:else if tailnet.view === 'sharing'}<Sharing />
+      {:else if tailnet.view === 'policy'}<Policy />
       {/if}
     </main>
 

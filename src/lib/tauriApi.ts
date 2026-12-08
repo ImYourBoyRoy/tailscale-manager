@@ -9,6 +9,17 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AccountSnapshot,
+  AdminCheck,
+  AdminDevices,
+  AdminSettings,
+  ApplyResult,
+  AuthKeyCreated,
+  AuthKeyRequest,
+  PendingPolicy,
+  PolicyValidationView,
+  PolicyView,
+  RouteApproval,
+  ScopeRow,
   ApiCheck,
   AppUpdateState,
   ApiCredentialInput,
@@ -437,4 +448,104 @@ export async function serveReset(): Promise<ServeView> {
 export async function serveSetFunnel(entry: ServeEntryRef, enable: boolean, confirmUrl: string | null): Promise<ServeView> {
   if (isTauri()) return invoke<ServeView>('serve_set_funnel', { entry, enable, confirmUrl });
   return (await mock()).mockServeSetFunnel(entry, enable, confirmUrl);
+}
+
+// ---- Admin layer: Rust decides (capabilities, refusals, scopes); these wrappers only forward. ----
+
+export async function getAdminSettings(): Promise<Record<string, AdminSettings>> {
+  if (isTauri()) return invoke<Record<string, AdminSettings>>('get_admin_settings');
+  return (await mock()).mockAdminSettings();
+}
+
+export async function getAdminScopes(): Promise<ScopeRow[]> {
+  if (isTauri()) return invoke<ScopeRow[]>('get_admin_scopes');
+  return (await mock()).mockAdminScopes();
+}
+
+/** Checks the credential, stores it in the keychain only, and leaves every capability off. */
+export async function setAdminCredential(key: string, input: ApiCredentialInput): Promise<AdminCheck> {
+  if (isTauri()) return invoke<AdminCheck>('set_admin_credential', { key, input });
+  return (await mock()).mockSetAdminCredential(key);
+}
+
+export async function removeAdminCredential(key: string): Promise<void> {
+  if (isTauri()) return invoke<void>('remove_admin_credential', { key });
+  (await mock()).mockRemoveAdminCredential(key);
+}
+
+export async function setAdminCapabilities(key: string, caps: Omit<AdminSettings, 'credential'>): Promise<AdminSettings> {
+  if (isTauri()) return invoke<AdminSettings>('set_admin_capabilities', { key, caps });
+  return (await mock()).mockSetAdminCapabilities(key, caps);
+}
+
+export async function checkAdminAccess(key: string): Promise<AdminCheck> {
+  if (isTauri()) return invoke<AdminCheck>('check_admin_access', { key });
+  return (await mock()).mockAdminCheck();
+}
+
+export async function adminListDevices(key: string): Promise<AdminDevices> {
+  if (isTauri()) return invoke<AdminDevices>('admin_list_devices', { key });
+  return (await mock()).mockAdminDevices(key);
+}
+
+export async function adminApproveRoutes(key: string, device: string, routes: string[]): Promise<RouteApproval> {
+  if (isTauri()) return invoke<RouteApproval>('admin_approve_routes', { key, device, routes });
+  return (await mock()).mockApproveRoutes(key, device, routes);
+}
+
+export async function adminGetPolicy(key: string): Promise<PolicyView> {
+  if (isTauri()) return invoke<PolicyView>('admin_get_policy', { key });
+  return (await mock()).mockPolicy(key);
+}
+
+export async function adminValidatePolicy(key: string, policy: string): Promise<PolicyValidationView> {
+  if (isTauri()) return invoke<PolicyValidationView>('admin_validate_policy', { key, policy });
+  return { account: key, valid: true, problems: [] };
+}
+
+export async function adminGetPending(key: string): Promise<PendingPolicy | null> {
+  if (isTauri()) return invoke<PendingPolicy | null>('admin_get_pending', { key });
+  return (await mock()).mockPending(key);
+}
+
+export async function adminPendingAccounts(): Promise<string[]> {
+  if (isTauri()) return invoke<string[]>('admin_pending_accounts');
+  return (await mock()).mockPendingAccounts();
+}
+
+export async function adminRejectPending(key: string, id: string): Promise<void> {
+  if (isTauri()) return invoke<void>('admin_reject_pending', { key, id });
+  (await mock()).mockRejectPending(key);
+}
+
+export async function adminApplyPending(key: string, id: string): Promise<ApplyResult> {
+  if (isTauri()) return invoke<ApplyResult>('admin_apply_pending', { key, id });
+  return (await mock()).mockApplyPending(key);
+}
+
+export async function adminAuthorizeDevice(key: string, nodeId: string): Promise<void> {
+  if (isTauri()) return invoke<void>('admin_authorize_device', { key, nodeId });
+}
+
+export async function adminExpireDevice(key: string, nodeId: string): Promise<void> {
+  if (isTauri()) return invoke<void>('admin_expire_device', { key, nodeId });
+}
+
+export async function adminDeleteDevice(key: string, nodeId: string): Promise<void> {
+  if (isTauri()) return invoke<void>('admin_delete_device', { key, nodeId });
+}
+
+export async function adminSetDeviceTags(key: string, nodeId: string, tags: string[]): Promise<void> {
+  if (isTauri()) return invoke<void>('admin_set_device_tags', { key, nodeId, tags });
+}
+
+export async function adminCreateAuthKey(key: string, request: AuthKeyRequest): Promise<AuthKeyCreated> {
+  if (isTauri()) return invoke<AuthKeyCreated>('admin_create_auth_key', { key, request });
+  return { key: 'tskey-auth-EXAMPLE-fictional-preview-only', id: 'kPREVIEW', expires: new Date(Date.now() + request.expiry_days * 86_400_000).toISOString() };
+}
+
+/** A policy change was proposed (by an agent over MCP) while the window is open. */
+export async function onAdminPending(cb: () => void): Promise<UnlistenFn | null> {
+  if (!isTauri()) return null;
+  return listen('admin-pending', () => cb());
 }

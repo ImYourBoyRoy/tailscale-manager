@@ -7,6 +7,7 @@
   import { addAccount, cancelLogin, errorMessage, generateAuthUrl, grantOperator, listAccounts, openUrl, refreshLiveAccounts, removeAccountApi, setAccountApi, tailscaleLogout } from '../tauriApi';
   import { relativeTime } from '../format';
   import type { AccountView } from '../types';
+  import AdminAccessCard from '../ui/AdminAccessCard.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
   import Dialog from '../ui/Dialog.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
@@ -272,6 +273,8 @@
       {/if}
     {/if}
   </section>
+
+  <AdminAccessCard />
 
   <section class="card" aria-label="Permissions">
     <div class="card-head"><h2>Permissions</h2></div>

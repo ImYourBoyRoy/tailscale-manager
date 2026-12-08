@@ -6,6 +6,9 @@
  */
 
 use crate::AppState;
+use crate::admin::{AdminHub, ApplyResult, DevicesResult, PendingView, PolicyView, RouteApproval, ValidationView};
+use crate::admin_logic::{AdminSettings, AuthKeyRequest, ScopeRow, scope_table};
+use crate::tsadmin::{AdminCheck, AuthKeyCreated};
 use crate::app_update::{AppUpdateState, AppUpdates};
 use crate::accounts::{AccountStore, AccountView, Snapshot, account_key};
 use crate::debug_logger::{LogEntry, LogLevel};
@@ -347,7 +350,7 @@ pub async fn cancel_login(state: State<'_, AppState>) -> Res<()> {
 }
 
 #[tauri::command]
-pub async fn remove_account(id: String, app: AppHandle, state: State<'_, AppState>, accounts: State<'_, AccountStore>, api: State<'_, ApiState>) -> Res<String> {
+pub async fn remove_account(id: String, app: AppHandle, state: State<'_, AppState>, accounts: State<'_, AccountStore>, api: State<'_, ApiState>, admin: State<'_, AdminState>) -> Res<String> {
     let key = TailscaleCli::list_profiles(Some(&app), &state.logger)
         .await
         .ok()
@@ -360,6 +363,12 @@ pub async fn remove_account(id: String, app: AppHandle, state: State<'_, AppStat
         let deleted = tokio::task::spawn_blocking(move || creds.delete(&ck)).await;
         if let Ok(Err(e)) = deleted {
             state.logger.log(Some(&app), LogLevel::Warn, "Accounts", &format!("Could not delete the stored API credential: {}", String::from(e)), None);
+        }
+        // The admin credential (a separate keychain entry) and any pending policy change go too.
+        if let Some(hub) = &admin.0
+            && let Err(e) = hub.forget_account(&k).await
+        {
+            state.logger.log(Some(&app), LogLevel::Warn, "Accounts", &format!("Could not delete the stored admin credential: {}", e), None);
         }
         if let Err(e) = accounts.forget(&k) {
             state.logger.log(Some(&app), LogLevel::Warn, "Accounts", &format!("Could not clear stored account data: {}", e), None);
@@ -664,4 +673,140 @@ pub async fn serve_reset(app: AppHandle, state: State<'_, AppState>) -> Res<crat
 #[tauri::command]
 pub async fn serve_set_funnel(entry: crate::serve::EntryRef, enable: bool, confirm_url: Option<String>, app: AppHandle, state: State<'_, AppState>) -> Res<crate::serve::ServeView> {
     crate::serve::set_funnel(&entry, enable, confirm_url.as_deref(), Some(&app), &state.logger).await
+}
+
+// ---------------------------------------------------------------------------
+// Admin layer: managing a tailnet through the Tailscale API (see admin.rs). The admin credential is a
+// separate, write-capable secret that lives in the OS keychain only. Everything here is the app
+// window acting for a person; agents reach only `admin::AgentAdmin` through MCP.
+// ---------------------------------------------------------------------------
+
+/// Managed state of the admin layer; `None` when it could not be set up (no app data folder or no HTTPS client).
+pub struct AdminState(pub Option<Arc<AdminHub>>);
+
+impl AdminState {
+    fn hub(&self) -> Res<&Arc<AdminHub>> {
+        self.0.as_ref().ok_or_else(|| "Admin access is not available: the app data folder or the HTTPS client could not be set up.".to_string())
+    }
+}
+
+/// Which admin capabilities the user switched on for an account.
+#[derive(Deserialize)]
+pub struct AdminCapsInput {
+    read: bool,
+    approve_routes: bool,
+    propose_policy: bool,
+    devices: bool,
+}
+
+fn admin_credential_from(input: &ApiCredentialInput) -> Res<Credential> {
+    match input.kind.as_str() {
+        "api_key" => Credential::api_key(&input.secret),
+        "oauth" => Credential::oauth_client(input.client_id.as_deref().unwrap_or(""), &input.secret),
+        _ => Err("Unknown credential type".to_string()),
+    }
+}
+
+/// Admin flags per account (flags only; never a secret).
+#[tauri::command]
+pub fn get_admin_settings(admin: State<'_, AdminState>) -> HashMap<String, AdminSettings> {
+    admin.0.as_ref().map(|h| h.all_settings().into_iter().collect()).unwrap_or_default()
+}
+
+/// The scopes each admin capability needs (the UI shows this instead of keeping its own copy).
+#[tauri::command]
+pub fn get_admin_scopes() -> Vec<ScopeRow> {
+    scope_table()
+}
+
+/// Proves the credential works, stores it in the keychain (separate from the live-view credential),
+/// and leaves every capability off. Returns which scopes demonstrably work.
+#[tauri::command]
+pub async fn set_admin_credential(key: String, input: ApiCredentialInput, admin: State<'_, AdminState>) -> Res<AdminCheck> {
+    let cred = admin_credential_from(&input)?;
+    admin.hub()?.set_credential(&key, cred).await
+}
+
+#[tauri::command]
+pub async fn remove_admin_credential(key: String, admin: State<'_, AdminState>) -> Res<()> {
+    admin.hub()?.remove_credential(&key).await
+}
+
+#[tauri::command]
+pub fn set_admin_capabilities(key: String, caps: AdminCapsInput, admin: State<'_, AdminState>) -> Res<AdminSettings> {
+    admin.hub()?.set_capabilities(&key, caps.read, caps.approve_routes, caps.propose_policy, caps.devices)
+}
+
+#[tauri::command]
+pub async fn check_admin_access(key: String, admin: State<'_, AdminState>) -> Res<AdminCheck> {
+    admin.hub()?.check(&key).await
+}
+
+#[tauri::command]
+pub async fn admin_list_devices(key: String, admin: State<'_, AdminState>) -> Res<DevicesResult> {
+    admin.hub()?.list_devices(&key).await
+}
+
+#[tauri::command]
+pub async fn admin_approve_routes(key: String, device: String, routes: Vec<String>, admin: State<'_, AdminState>) -> Res<RouteApproval> {
+    admin.hub()?.approve_routes(&key, &device, &routes).await
+}
+
+#[tauri::command]
+pub async fn admin_get_policy(key: String, admin: State<'_, AdminState>) -> Res<PolicyView> {
+    admin.hub()?.get_policy(&key).await
+}
+
+#[tauri::command]
+pub async fn admin_validate_policy(key: String, policy: String, admin: State<'_, AdminState>) -> Res<ValidationView> {
+    admin.hub()?.validate_policy(&key, &policy).await
+}
+
+/// The change an agent proposed for the account (with the diff and whether the policy has moved on since).
+#[tauri::command]
+pub async fn admin_get_pending(key: String, admin: State<'_, AdminState>) -> Res<Option<PendingView>> {
+    admin.hub()?.pending(&key).await
+}
+
+/// Keys of the accounts that have a pending policy change.
+#[tauri::command]
+pub fn admin_pending_accounts(admin: State<'_, AdminState>) -> Vec<String> {
+    admin.0.as_ref().map(|h| h.pending_accounts()).unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn admin_reject_pending(key: String, id: String, admin: State<'_, AdminState>) -> Res<()> {
+    admin.hub()?.reject_pending(&key, &id)
+}
+
+/// Applies the pending policy change: re-reads the policy, refuses a stale change, backs up, writes with If-Match.
+#[tauri::command]
+pub async fn admin_apply_pending(key: String, id: String, admin: State<'_, AdminState>) -> Res<ApplyResult> {
+    admin.hub()?.apply_pending(&key, &id).await
+}
+
+#[tauri::command]
+pub async fn admin_authorize_device(key: String, node_id: String, admin: State<'_, AdminState>) -> Res<()> {
+    admin.hub()?.authorize_device(&key, &node_id).await
+}
+
+#[tauri::command]
+pub async fn admin_expire_device(key: String, node_id: String, admin: State<'_, AdminState>) -> Res<()> {
+    admin.hub()?.expire_device(&key, &node_id).await
+}
+
+#[tauri::command]
+pub async fn admin_delete_device(key: String, node_id: String, admin: State<'_, AdminState>) -> Res<()> {
+    admin.hub()?.delete_device(&key, &node_id).await
+}
+
+#[tauri::command]
+pub async fn admin_set_device_tags(key: String, node_id: String, tags: Vec<String>, admin: State<'_, AdminState>) -> Res<()> {
+    admin.hub()?.set_device_tags(&key, &node_id, &tags).await
+}
+
+/// Creates an auth key. The secret is returned once to the window; it is never logged or stored.
+#[tauri::command]
+pub async fn admin_create_auth_key(key: String, request: AuthKeyRequest, admin: State<'_, AdminState>) -> Res<AuthKeyCreated> {
+    admin.hub()?.create_auth_key(&key, &request).await
 }
