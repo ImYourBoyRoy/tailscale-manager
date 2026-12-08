@@ -198,7 +198,7 @@ curl -s -o /dev/null -w '%{http_code}\n' -H "Origin: https://example.com" -H "Au
 curl -s -o /dev/null -w '%{http_code}\n' -H "Host: evil.example" -H "Authorization: Bearer $TOKEN" http://127.0.0.1:46382/api/status           # expect 403
 curl -s -H "Authorization: Bearer $TOKEN" http://127.0.0.1:46382/api/status | head -c 300   # expect {"success":true,...}
 curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://127.0.0.1:46382/mcp           # expect 9 tools
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' http://127.0.0.1:46382/mcp           # expect the full tool list (see the AI agents page)
 ```
 
 - [ ] Results match the "expect" notes above.
@@ -256,7 +256,7 @@ Funnel (public internet). Do this only on a throwaway service, and only if you a
 - [ ] Add an entry on port 8080: **Make public…** is not offered and the menu says Funnel only works on ports 443, 8443 and 10000.
 - [ ] With an entry public, an MCP `serve_proxy` to that port and an MCP `serve_remove` of that entry are both refused, and no MCP tool can enable Funnel.
 - [ ] **Clean up**: **Reset all**, then confirm `tailscale serve status` and `tailscale funnel status` are empty.
-## 16. Admin access (needs a real admin credential)
+## 17. Admin access (needs a real admin credential)
 
 Nothing in this section has been run against the real Tailscale API; the code is only tested against a local fake server. Use a **test tailnet**, not production. Create an OAuth client in the admin console (Settings, Trust credentials) with the scopes you want to test: `devices:core:read`, `devices:routes`, `policy_file`, and for device management `devices:core` and `auth_keys` (Tailscale requires tags on those). Record what Tailscale actually returns where a step fails.
 

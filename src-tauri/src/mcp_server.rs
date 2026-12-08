@@ -34,10 +34,13 @@ pub const MCP_PORT: u16 = 46382;
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
-/// Tools that never change Tailscale state.
-const READ_TOOLS: [&str; 5] = ["get_status", "list_peers", "run_netcheck", "get_logs", "list_accounts"];
-/// Tools that change Tailscale state (any holder of the bearer token may call them).
-const WRITE_TOOLS: [&str; 4] = ["connect", "disconnect", "set_exit_node", "switch_account"];
+/// Tool names split by their `readOnlyHint`, read from the one real tool list so this summary cannot drift.
+fn tool_names(read_only: bool) -> Vec<String> {
+    tool_definitions()
+        .as_array()
+        .map(|a| a.iter().filter(|t| t["annotations"]["readOnlyHint"] == read_only).filter_map(|t| t["name"].as_str().map(str::to_string)).collect())
+        .unwrap_or_default()
+}
 
 /// Whether the HTTP listener is up; a taken port must be visible to the user, not just in a log.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -323,8 +326,8 @@ async fn handle_root() -> impl IntoResponse {
             "api_status": "/api/status",
             "api_peers": "/api/peers"
         },
-        "read_tools": READ_TOOLS,
-        "write_tools": WRITE_TOOLS,
+        "read_tools": tool_names(true),
+        "write_tools": tool_names(false),
     }))
 }
 
