@@ -20,6 +20,7 @@
  */
 
 use crate::accounts::Profile;
+use crate::taildrop::WaitingFile;
 use crate::tailscale::{TailscalePrefs, TailscaleStatus};
 use serde::Deserialize;
 use serde::de::{DeserializeOwned, IgnoredAny};
@@ -605,6 +606,11 @@ pub async fn prefs() -> Result<TailscalePrefs, String> {
 /// `tailscale switch --list --json`.
 pub async fn profiles() -> Result<Vec<Profile>, String> {
     profiles_from(&default_socket_candidates(), Limits::DEFAULT).await
+}
+
+/// `GET /localapi/v0/files/`: the Taildrop inbox listing (`null` when empty). Read-only: listing never moves a file.
+pub async fn waiting_files() -> Result<Option<Vec<WaitingFile>>, String> {
+    get_json_from(&default_socket_candidates(), Limits::DEFAULT, "files/").await
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1457,6 +1463,28 @@ mod fake_server_tests {
         assert!(reqs[0].contains("Host: local-tailscaled.sock\r\n"));
         assert!(reqs[0].contains("Sec-Tailscale: localapi\r\n"));
         assert!(reqs[0].contains("Connection: close\r\n"));
+    }
+
+    #[tokio::test]
+    async fn files_listing_null_list_and_denied() {
+        let t = TempSock::new("files");
+        let listener = UnixListener::bind(&t.path).unwrap();
+        let denied = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 18\r\n\r\nfile access denied".to_vec();
+        let seen = serve(
+            listener,
+            vec![
+                Script::Respond(ok_json("null")),
+                Script::Respond(ok_json(r#"[{"Name":"report.pdf","Size":2048},{"Name":"x.txt","Size":3}]"#)),
+                Script::Respond(denied),
+            ],
+        );
+        let empty: Option<Vec<WaitingFile>> = get_json_from(std::slice::from_ref(&t.path), fast_limits(), "files/").await.unwrap();
+        assert!(crate::taildrop::from_listing(empty).is_empty());
+        let list: Option<Vec<WaitingFile>> = get_json_from(std::slice::from_ref(&t.path), fast_limits(), "files/").await.unwrap();
+        let files = crate::taildrop::from_listing(list);
+        assert_eq!(files.iter().map(|f| (f.name.as_str(), f.size)).collect::<Vec<_>>(), [("report.pdf", 2048), ("x.txt", 3)]);
+        assert!(get_json_from::<Option<Vec<WaitingFile>>>(std::slice::from_ref(&t.path), fast_limits(), "files/").await.is_err());
+        assert!(seen.lock().unwrap().iter().all(|r| r.starts_with("GET /localapi/v0/files/ HTTP/1.1\r\n")), "only ever a GET of the listing");
     }
 
     #[tokio::test]

@@ -8,6 +8,7 @@
 use crate::accounts::AccountView;
 use crate::app_update::AppUpdates;
 use crate::insights::{Severity, StatusBundle};
+use crate::tray_menu::{self, ExitMenu};
 use parking_lot::Mutex;
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
@@ -29,11 +30,43 @@ pub enum Look {
     Attention,
 }
 
+/// Facts the menu shows that do not come from the status itself.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct TrayExtras {
+    /// Files waiting in the Taildrop inbox.
+    pub files_waiting: usize,
+    /// Tailscale's suggested exit node (the name `tailscale exit-node suggest` printed).
+    pub suggested_exit: Option<String>,
+}
+
 #[derive(Default)]
 pub struct TrayState {
     signature: Mutex<String>,
     /// Last icon and tooltip applied, so unchanged values are not re-sent (on Linux every icon set rewrites a file).
     applied: Mutex<(Option<Look>, String)>,
+    extras: Mutex<TrayExtras>,
+}
+
+/// Records how many Taildrop files are waiting; the next `update` shows it.
+pub fn set_files_waiting(app: &AppHandle, count: usize) {
+    if let Some(state) = app.try_state::<TrayState>() {
+        state.extras.lock().files_waiting = count;
+    }
+}
+
+/// Records Tailscale's suggested exit node (None when it has none); the next `update` shows it.
+pub fn set_suggested_exit(app: &AppHandle, name: Option<String>) {
+    if let Some(state) = app.try_state::<TrayState>() {
+        state.extras.lock().suggested_exit = name;
+    }
+}
+
+/// Makes the next `update` rebuild the menu. Native check items flip themselves when clicked, so after an
+/// exit-node click the menu must be rebuilt even if the status turns out unchanged.
+fn invalidate(app: &AppHandle) {
+    if let Some(state) = app.try_state::<TrayState>() {
+        state.signature.lock().clear();
+    }
 }
 
 /// Connected and healthy / needs attention / off.
@@ -93,12 +126,35 @@ fn update_label(app: &AppHandle) -> Option<String> {
 }
 
 /// Everything the menu shows, as one string: when it is unchanged the menu is not rebuilt.
-fn signature(b: &StatusBundle, accounts: &[AccountView], update: Option<&str>) -> String {
+fn signature(b: &StatusBundle, accounts: &[AccountView], update: Option<&str>, extras: &TrayExtras) -> String {
     let accts: Vec<String> = accounts.iter().map(|a| format!("{}:{}:{}", a.id, a.selected, account_label(a))).collect();
-    format!("{}|{}|{:?}|{}|{}", status_line(b), exit_node_name(b).unwrap_or_default(), look(b), accts.join(","), update.unwrap_or_default())
+    format!(
+        "{}|{}|{:?}|{}|{}|{}|{:?}|{}",
+        status_line(b),
+        exit_node_name(b).unwrap_or_default(),
+        look(b),
+        accts.join(","),
+        update.unwrap_or_default(),
+        extras.files_waiting,
+        tray_menu::exit_menu(b, extras.suggested_exit.as_deref()),
+        tray_menu::own_ip(b).unwrap_or_default()
+    )
 }
 
-fn build_menu(app: &AppHandle, b: &StatusBundle, accounts: &[AccountView]) -> tauri::Result<Menu<Wry>> {
+/// The "Exit node" submenu: "None", then the nodes `tray_menu::exit_menu` chose, in its order.
+fn exit_submenu(app: &AppHandle, m: &ExitMenu) -> tauri::Result<Submenu<Wry>> {
+    let sub = Submenu::with_id(app, "exit-nodes", &m.title, true)?;
+    sub.append(&CheckMenuItem::with_id(app, "exit-off", "None", true, m.none_checked, None::<&str>)?)?;
+    for item in &m.items {
+        sub.append(&CheckMenuItem::with_id(app, format!("exit:{}", item.target), &item.label, item.enabled, item.checked, None::<&str>)?)?;
+    }
+    if m.hidden > 0 {
+        sub.append(&MenuItem::with_id(app, "exit-more", tray_menu::hidden_label(m.hidden), false, None::<&str>)?)?;
+    }
+    Ok(sub)
+}
+
+fn build_menu(app: &AppHandle, b: &StatusBundle, accounts: &[AccountView], extras: &TrayExtras) -> tauri::Result<Menu<Wry>> {
     let running = b.status.backend_state == "Running";
     let header = MenuItem::with_id(app, "status", status_line(b), false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open Tailscale Manager", true, None::<&str>)?;
@@ -111,8 +167,13 @@ fn build_menu(app: &AppHandle, b: &StatusBundle, accounts: &[AccountView]) -> ta
     menu.append(&header)?;
     menu.append(&open)?;
     menu.append(&sep1)?;
+    if extras.files_waiting > 0 {
+        menu.append(&MenuItem::with_id(app, "receive-files", crate::taildrop::receive_label(extras.files_waiting), true, None::<&str>)?)?;
+    }
     menu.append(&toggle)?;
-    if let Some(name) = exit_node_name(b) {
+    if let Some(m) = tray_menu::exit_menu(b, extras.suggested_exit.as_deref()) {
+        menu.append(&exit_submenu(app, &m)?)?;
+    } else if let Some(name) = exit_node_name(b) {
         menu.append(&MenuItem::with_id(app, "exit-off", format!("Stop using exit node ({})", name), true, None::<&str>)?)?;
     }
     if accounts.len() > 1 {
@@ -121,6 +182,9 @@ fn build_menu(app: &AppHandle, b: &StatusBundle, accounts: &[AccountView]) -> ta
             sub.append(&CheckMenuItem::with_id(app, format!("account:{}", a.id), account_label(a), true, a.selected, None::<&str>)?)?;
         }
         menu.append(&sub)?;
+    }
+    if let Some(ip) = tray_menu::own_ip(b) {
+        menu.append(&MenuItem::with_id(app, "copy-ip", tray_menu::copy_ip_label(&ip), true, None::<&str>)?)?;
     }
     menu.append(&sep2)?;
     if let Some(label) = update_label(app) {
@@ -148,9 +212,18 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
         }
         "quit" => app.exit(0),
         "toggle" => spawn_op(app, |a| async move { crate::commands::toggle_connection(&a).await }),
-        "exit-off" => spawn_op(app, |a| async move { crate::commands::stop_exit_node(&a).await }),
+        "exit-off" => {
+            invalidate(app);
+            spawn_op(app, |a| async move { crate::commands::stop_exit_node(&a).await });
+        }
+        "receive-files" => spawn_op(app, |a| async move { crate::commands::receive_files_from_tray(&a).await }),
+        "copy-ip" => spawn_op(app, |a| async move { crate::commands::copy_own_ip(&a).await }),
         other => {
-            if let Some(account_id) = other.strip_prefix("account:") {
+            if let Some(target) = other.strip_prefix("exit:") {
+                invalidate(app);
+                let target = target.to_string();
+                spawn_op(app, move |a| async move { crate::commands::set_exit_node_op(&a, &target).await });
+            } else if let Some(account_id) = other.strip_prefix("account:") {
                 let account_id = account_id.to_string();
                 spawn_op(app, move |a| async move { crate::commands::switch_account_op(&a, &account_id).await.map(|_| ()) });
             }
@@ -204,11 +277,12 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
 pub fn update(app: &AppHandle, b: &StatusBundle, accounts: &[AccountView]) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
     apply_look(app, &tray, look(b), &format!("Tailscale Manager: {}", status_line(b)));
-    let sig = signature(b, accounts, update_label(app).as_deref());
     let state = app.state::<TrayState>();
+    let extras = state.extras.lock().clone();
+    let sig = signature(b, accounts, update_label(app).as_deref(), &extras);
     let mut last = state.signature.lock();
     if *last != sig
-        && let Ok(menu) = build_menu(app, b, accounts)
+        && let Ok(menu) = build_menu(app, b, accounts, &extras)
     {
         let _ = tray.set_menu(Some(menu));
         *last = sig;
@@ -256,10 +330,22 @@ mod tests {
         let a = bundle(status("Running", None, true), NOW);
         let b = bundle(status("Running", Some("b"), true), NOW);
         assert!(status_line(&a).starts_with("Connected · 3 of 4"));
-        assert_ne!(signature(&a, &[], None), signature(&b, &[], None), "exit node changes the menu");
+        let none = TrayExtras::default();
+        assert_ne!(signature(&a, &[], None, &none), signature(&b, &[], None, &none), "exit node changes the menu");
         assert_eq!(exit_node_name(&b).as_deref(), Some("relay-box"));
-        assert_eq!(signature(&a, &[], None), signature(&a, &[], None));
-        assert_ne!(signature(&a, &[], None), signature(&a, &[], Some("Update available: 2.0.0")), "an app update changes the menu");
+        assert_eq!(signature(&a, &[], None, &none), signature(&a, &[], None, &none));
+        assert_ne!(signature(&a, &[], None, &none), signature(&a, &[], Some("Update available: 2.0.0"), &none), "an app update changes the menu");
+    }
+
+    #[test]
+    fn waiting_files_and_the_suggestion_change_the_menu() {
+        let a = bundle(status("Running", None, true), NOW);
+        let base = TrayExtras::default();
+        let files = TrayExtras { files_waiting: 2, ..Default::default() };
+        let suggested = TrayExtras { suggested_exit: Some("relay-box".into()), ..Default::default() };
+        assert_ne!(signature(&a, &[], None, &base), signature(&a, &[], None, &files));
+        assert_ne!(signature(&a, &[], None, &files), signature(&a, &[], None, &TrayExtras { files_waiting: 3, ..Default::default() }));
+        assert_ne!(signature(&a, &[], None, &base), signature(&a, &[], None, &suggested), "the suggested node is labelled in the submenu");
     }
 
     #[test]

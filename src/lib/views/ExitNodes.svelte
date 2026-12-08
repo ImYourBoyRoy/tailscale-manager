@@ -41,12 +41,7 @@
   async function use(p: TailscalePeer | null) {
     pending = p?.ID ?? 'none';
     try {
-      await tailscaleSet({ exit_node: p ? (p.TailscaleIPs?.[0] ?? p.HostName) : '' });
-      toasts.success(p ? `Routing internet traffic through ${p.HostName}` : 'Exit node turned off');
-      await tailnet.refresh();
-      await tailnet.refreshPrefs();
-    } catch (e) {
-      toasts.error(errorMessage(e));
+      await tailnet.useExitNode(p);
     } finally {
       pending = null;
     }

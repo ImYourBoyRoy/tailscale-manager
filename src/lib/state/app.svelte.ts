@@ -16,13 +16,20 @@ import {
   fetchPrefs,
   fetchStatusBundle,
   getAccountSnapshots,
+  getFavorites,
+  getWaitingFiles,
   isTauri,
   listAccounts,
+  onFilesWaiting,
   onStatusError,
   onStatusUpdate,
+  pingPeer,
+  receiveFiles as receiveFilesCmd,
   refreshStatusBundle,
   removeAccount as removeAccountCmd,
   setAccountLabel,
+  setFavorite as setFavoriteCmd,
+  tailscaleSet,
   switchAccount as switchAccountCmd,
   toggleConnection as toggleConnectionCmd,
   errorMessage
@@ -36,8 +43,10 @@ import type {
   TailscalePeer,
   TailscalePrefs,
   TailscaleStatus,
-  TailscaleUser
+  TailscaleUser,
+  WaitingFile
 } from '../types';
+import { formatLatency } from '../format';
 import { toasts } from './toast.svelte';
 
 export type ViewId =
@@ -93,6 +102,13 @@ class TailnetStore {
 
   /** Updates of this app: the backend owns the flow and pushes the whole state. */
   appUpdate = $state<AppUpdateState | null>(null);
+
+  /** Files waiting in the Taildrop inbox (the backend watches it and pushes changes). */
+  filesWaiting = $state<WaitingFile[]>([]);
+  /** Stable IDs of starred devices (stored by the backend). */
+  favorites = $state<string[]>([]);
+  /** A request from elsewhere (the command palette) to open the send-file dialog for this device ID. */
+  sendRequest = $state<string | null>(null);
 
   view = $state<ViewId>('overview');
   theme = $state<ThemeChoice>('system');
@@ -166,10 +182,13 @@ class TailnetStore {
     void this.refreshPrefs();
     void this.refreshAccounts();
     void getAppUpdate().then((s) => (this.appUpdate = s)).catch(() => (this.appUpdate = null));
+    void this.refreshFilesWaiting();
+    void getFavorites().then((f) => (this.favorites = f)).catch(() => (this.favorites = []));
 
     // The Rust monitor owns polling and pushes updates; the UI only listens.
     const unsubs: Promise<(() => void) | null>[] = [
       onAppUpdate((s) => (this.appUpdate = s)),
+      onFilesWaiting((f) => (this.filesWaiting = f)),
       onNavigate((v) => VIEWS.includes(v as ViewId) && this.go(v as ViewId)),
       onStatusUpdate((b) => this.apply(b)),
       onStatusError((m) => {
@@ -302,6 +321,75 @@ class TailnetStore {
     } finally {
       this.busy = false;
     }
+  }
+
+  // ----- Taildrop, favourites and exit nodes (the work is done in Rust; these call it and report) -----
+  async refreshFilesWaiting() {
+    try {
+      this.filesWaiting = await getWaitingFiles();
+    } catch {
+      this.filesWaiting = [];
+    }
+  }
+
+  /** Receives the waiting files into Downloads (the same flow as the tray item). Returns whether it worked. */
+  async receiveFiles(): Promise<boolean> {
+    try {
+      const got = await receiveFilesCmd();
+      toasts.success(got.length ? `Received ${got.length} file${got.length === 1 ? '' : 's'} in Downloads: ${got.join(', ')}` : 'No files are waiting');
+      return true;
+    } catch (e) {
+      toasts.error(errorMessage(e));
+      return false;
+    } finally {
+      await this.refreshFilesWaiting();
+    }
+  }
+
+  isFavorite(id: string): boolean {
+    return this.favorites.includes(id);
+  }
+
+  async toggleFavorite(id: string) {
+    try {
+      this.favorites = await setFavoriteCmd(id, !this.isFavorite(id));
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    }
+  }
+
+  /** Routes internet traffic through `p`, or stops using an exit node when `p` is null. Returns whether it worked. */
+  async useExitNode(p: TailscalePeer | null): Promise<boolean> {
+    try {
+      await tailscaleSet({ exit_node: p ? (p.TailscaleIPs?.[0] ?? p.HostName) : '' });
+      toasts.success(p ? `Routing internet traffic through ${p.HostName}` : 'Exit node turned off');
+      await this.refresh();
+      await this.refreshPrefs();
+      return true;
+    } catch (e) {
+      toasts.error(errorMessage(e));
+      return false;
+    }
+  }
+
+  /** Pings a device and reports the round trip in a toast (the same `tailscale ping` the details panel uses). */
+  async pingDevice(p: TailscalePeer) {
+    const ip = p.TailscaleIPs?.[0];
+    if (!ip) return;
+    toasts.info(`Pinging ${p.HostName}…`);
+    try {
+      const r = await pingPeer(ip);
+      if (r.latency_ms != null) toasts.success(`${p.HostName}: ${formatLatency(r.latency_ms)} · ${r.path === 'direct' ? 'direct connection' : 'relayed'}`);
+      else toasts.info(r.raw.trim() || `No reply from ${p.HostName}`);
+    } catch (e) {
+      toasts.error(`Ping failed: ${errorMessage(e)}`);
+    }
+  }
+
+  /** Opens the send-file dialog for a device on the Devices page. */
+  requestSend(p: TailscalePeer) {
+    this.sendRequest = p.ID;
+    this.go('devices');
   }
 
   // ----- updates of this app (every step runs in Rust; these only call it and report) -----

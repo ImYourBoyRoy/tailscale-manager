@@ -24,11 +24,13 @@ pub struct NotificationPrefs {
     pub devices: bool,
     /// A new version of Tailscale Manager itself is available.
     pub app_update: bool,
+    /// Taildrop files are waiting to be received on this device.
+    pub files: bool,
 }
 
 impl Default for NotificationPrefs {
     fn default() -> Self {
-        Self { key_expiry: true, connection: true, exit_node: true, devices: false, app_update: true }
+        Self { key_expiry: true, connection: true, exit_node: true, devices: false, app_update: true, files: true }
     }
 }
 
@@ -121,6 +123,7 @@ mod tests {
         assert!(d.notifications.key_expiry && d.notifications.connection && d.notifications.exit_node);
         assert!(!d.notifications.devices, "per-device chatter is opt-in");
         assert!(d.notifications.app_update && d.updates.check_automatically);
+        assert!(d.notifications.files, "waiting Taildrop files are announced by default");
     }
 
     #[test]
@@ -131,6 +134,16 @@ mod tests {
         assert!(s.notifications.key_expiry);
         assert!(s.updates.check_automatically, "settings written before updates existed keep the default");
         assert!(s.notifications.app_update);
+        assert!(s.notifications.files, "settings written before Taildrop awareness keep the default");
+    }
+
+    #[test]
+    fn files_preference_round_trips() {
+        let s: AppSettings = serde_json::from_str(r#"{"notifications": {"files": false}}"#).unwrap();
+        assert!(!s.notifications.files);
+        assert!(s.notifications.key_expiry, "the other toggles keep their defaults");
+        let json = serde_json::to_value(AppSettings::default()).unwrap();
+        assert_eq!(json["notifications"]["files"], serde_json::json!(true));
     }
 
     #[test]

@@ -94,6 +94,10 @@ pub struct TailscalePeer {
     pub key_expiry: Option<String>,
     pub created: Option<String>,
     pub last_seen: Option<String>,
+    /// SSH host keys of a peer that runs Tailscale SSH (`sshHostKeys` in the status JSON). Only used to derive
+    /// `PeerInsight::ssh_command`; never sent to the web layer.
+    #[serde(default, rename = "sshHostKeys", alias = "SSH_HostKeys", skip_serializing)]
+    pub ssh_host_keys: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

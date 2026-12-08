@@ -10,19 +10,23 @@
 mod accounts;
 mod agent_tools;
 mod app_update;
+mod clipboard;
 mod commands;
 mod credentials;
 mod debug_logger;
 mod diagnostics;
 mod events;
+mod favorites;
 mod insights;
 mod localapi;
 mod mcp_server;
 mod monitor;
 mod settings;
+mod taildrop;
 mod tailscale;
 mod tailscale_update;
 mod tray;
+mod tray_menu;
 mod tsapi;
 
 use debug_logger::{DebugLogger, LogLevel};
@@ -95,8 +99,11 @@ pub fn run() {
             commands::get_funnel_status,
             commands::send_file,
             commands::receive_files,
+            commands::get_waiting_files,
             commands::ping_peer,
             commands::forget_peer,
+            commands::get_favorites,
+            commands::set_favorite,
             commands::generate_auth_url,
             commands::list_accounts,
             commands::get_account_snapshots,
@@ -136,6 +143,7 @@ pub fn run() {
             let updates = app_update::AppUpdates::load(handle.path().app_config_dir().ok());
             let start_hidden = settings.get().start_minimized && std::env::args().any(|a| a == "--minimized") && !updates.was_just_updated();
             handle.manage(settings);
+            handle.manage(favorites::FavoritesStore::load(handle.path().app_config_dir().ok().map(|d| d.join("favorites.json"))));
             handle.manage(updates.clone());
 
             // MCP server (loopback, token-protected). A taken port is surfaced in the setup check, not fatal.

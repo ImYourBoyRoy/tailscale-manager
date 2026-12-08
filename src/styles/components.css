@@ -185,6 +185,25 @@ textarea.input {
   place-items: center;
 }
 
+/* number inside a segmented button: "Online 5" */
+.segmented button .count {
+  margin-left: 4px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-2);
+}
+
+/* favourite toggle in a table row: outline when off, filled when on */
+.btn.star {
+  color: var(--text-2);
+}
+.btn.star[aria-pressed='true'] {
+  color: var(--warn);
+}
+.btn.star[aria-pressed='true'] svg {
+  fill: currentColor;
+}
+
 /* ---------- Surfaces ---------- */
 .card {
   background: var(--surface);

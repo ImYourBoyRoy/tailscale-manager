@@ -113,7 +113,7 @@ mod tests {
         bundle(status(backend, exit, b_online), NOW)
     }
     fn all() -> NotificationPrefs {
-        NotificationPrefs { key_expiry: true, connection: true, exit_node: true, devices: true, app_update: true }
+        NotificationPrefs { key_expiry: true, connection: true, exit_node: true, devices: true, app_update: true, files: true }
     }
 
     #[test]
@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn respects_preferences() {
-        let none = NotificationPrefs { key_expiry: false, connection: false, exit_node: false, devices: false, app_update: false };
+        let none = NotificationPrefs { key_expiry: false, connection: false, exit_node: false, devices: false, app_update: false, files: false };
         let prev = b("Running", Some("b"), true);
         let next = b("Stopped", Some("b"), false);
         assert!(diff(Some(&prev), &next, &none, &mut HashSet::new()).is_empty());

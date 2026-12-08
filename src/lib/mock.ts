@@ -23,7 +23,8 @@ import type {
   PingResult,
   TailscalePeer,
   TailscalePrefs,
-  TailscaleStatus
+  TailscaleStatus,
+  WaitingFile
 } from './types';
 
 const SUFFIX = 'tail-example.ts.net';
@@ -315,6 +316,9 @@ export const mockPing = (target: string): PingResult => ({
 // Real builds never use these.
 // ---------------------------------------------------------------------------
 
+/** Stand-in for Tailscale SSH host keys, which the backend turns into `ssh_command` (never sent to the UI). */
+const SSH_HOSTS = new Set(['nas', 'vps-frankfurt', 'build-server']);
+
 const DAY = 86_400_000;
 const daysUntilIso = (iso?: string) => (!iso || iso.startsWith('0001-') ? null : Math.floor((new Date(iso).getTime() - Date.now()) / DAY));
 
@@ -341,7 +345,10 @@ function insightsOf(status: TailscaleStatus): Insights {
     peers[p.ID] = {
       path,
       key_days: days,
-      key_state: p.Expired || (days !== null && days < 0) ? 'expired' : days === null ? 'unknown' : days === 0 ? 'today' : days <= 7 ? 'soon' : days <= 14 ? 'notice' : 'ok'
+      key_state: p.Expired || (days !== null && days < 0) ? 'expired' : days === null ? 'unknown' : days === 0 ? 'today' : days <= 7 ? 'soon' : days <= 14 ? 'notice' : 'ok',
+      subnet_router: (p.PrimaryRoutes?.length ?? 0) > 0,
+      tagged: (p.Tags?.length ?? 0) > 0,
+      ssh_command: SSH_HOSTS.has(p.HostName) ? `ssh ${p.DNSName.replace(/\.$/, '')}` : null
     };
   }
   const selfDays = daysUntilIso(status.Self?.KeyExpiry);
@@ -371,7 +378,7 @@ let settingsState: AppSettings = {
   launch_at_login: false,
   start_minimized: true,
   close_to_tray: false,
-  notifications: { key_expiry: true, connection: true, exit_node: true, devices: false, app_update: true },
+  notifications: { key_expiry: true, connection: true, exit_node: true, devices: false, app_update: true, files: true },
   updates: { check_automatically: true }
 };
 export const mockSettings = (): AppSettingsView => ({ settings: settingsState, autostart_enabled: settingsState.launch_at_login });
@@ -473,3 +480,23 @@ export function mockMcpTools(): McpTool[] {
     { name: 'set_prefs', description: "WRITE: change this device's settings (routes, DNS, exit-node offer).", annotations: write }
   ];
 }
+
+// ---- Taildrop inbox and favourites (stand-ins for taildrop.rs and favorites.rs) ----
+let inbox: WaitingFile[] = [
+  { name: 'trip-photos.zip', size: 48_300_000 },
+  { name: 'notes.txt', size: 1_200 }
+];
+export const mockWaitingFiles = (): WaitingFile[] => inbox;
+export const mockReceiveFiles = (): string[] => {
+  const names = inbox.map((f) => f.name);
+  inbox = [];
+  return names;
+};
+
+let favorites: string[] = ['nnasCNTRL'];
+export const mockFavorites = (): string[] => favorites;
+export const mockSetFavorite = (id: string, on: boolean): string[] => {
+  favorites = favorites.filter((f) => f !== id);
+  if (on) favorites.push(id);
+  return favorites;
+};

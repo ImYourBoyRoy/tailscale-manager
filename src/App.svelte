@@ -80,6 +80,7 @@
             {#if !tailnet.sidebarCollapsed}<span>{item.label}</span>
               {#if item.id === 'devices' && tailnet.peers.length}<span class="count">{tailnet.online.length}</span>{/if}
             {/if}
+            {#if item.id === 'devices' && tailnet.filesWaiting.length}<span class="attention" role="img" aria-label="{tailnet.filesWaiting.length} Taildrop {tailnet.filesWaiting.length === 1 ? 'file is' : 'files are'} waiting"></span>{/if}
             {#if item.id === 'updates' && tailnet.updateAttention}<span class="attention" role="img" aria-label="An update is waiting"></span>{/if}
           </button>
         </li>
