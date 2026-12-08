@@ -112,10 +112,28 @@ pub(crate) async fn copy_own_ip(app: &AppHandle) -> Res<()> {
     }
 }
 
+/// Learns which control server the connected account uses (the daemon reports it for the active
+/// account only) so it can still be shown, and its shortcuts adapted, once the account is inactive.
+async fn observe_control_server(app: &AppHandle, profiles: &[crate::accounts::Profile]) {
+    let state = app.state::<AppState>();
+    let prefs = match crate::localapi::prefs().await {
+        Ok(p) => Ok(p),
+        Err(_) => TailscaleCli::get_prefs(Some(app), &state.logger).await,
+    };
+    if let Ok(p) = prefs
+        && let Err(e) = app.state::<AccountStore>().observe_control(profiles, p.control_url.as_deref().unwrap_or(""))
+    {
+        state.logger.log(Some(app), LogLevel::Warn, "Accounts", &format!("Could not save the control server: {}", e), None);
+    }
+}
+
 /// Saves the outgoing account's devices, then switches. `id` is a profile id, tailnet or login name.
 pub(crate) async fn switch_account_op(app: &AppHandle, id: &str) -> Res<String> {
     let state = app.state::<AppState>();
     let accounts = app.state::<AccountStore>();
+    if let Ok(profiles) = TailscaleCli::list_profiles(Some(app), &state.logger).await {
+        observe_control_server(app, &profiles).await;
+    }
     if let Ok(st) = TailscaleCli::get_status(Some(app), &state.logger).await
         && let Err(e) = accounts.maybe_snapshot(&st, true)
     {
@@ -297,6 +315,7 @@ pub async fn generate_auth_url(app: AppHandle, state: State<'_, AppState>) -> Re
 #[tauri::command]
 pub async fn list_accounts(app: AppHandle, state: State<'_, AppState>, accounts: State<'_, AccountStore>) -> Res<Vec<AccountView>> {
     let profiles = TailscaleCli::list_profiles(Some(&app), &state.logger).await?;
+    observe_control_server(&app, &profiles).await;
     Ok(accounts.views(&profiles))
 }
 
@@ -313,9 +332,10 @@ pub async fn switch_account(id: String, app: AppHandle) -> Res<String> {
 }
 
 /// Starts a browser sign-in for an additional account, keeping the current one signed in.
+/// `login_server` (optional) is a custom control server such as Headscale; Rust validates it.
 #[tauri::command]
-pub async fn add_account(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
-    let (url, child) = TailscaleCli::add_account(Some(&app), &state.logger).await?;
+pub async fn add_account(login_server: Option<String>, app: AppHandle, state: State<'_, AppState>) -> Res<String> {
+    let (url, child) = TailscaleCli::add_account(login_server.as_deref(), Some(&app), &state.logger).await?;
     *state.login_child.lock().await = child;
     Ok(url)
 }
@@ -397,6 +417,9 @@ pub struct LiveRefresh {
 /// Validates a credential against the API, stores it in the keychain and flags the account as live-capable.
 #[tauri::command]
 pub async fn set_account_api(key: String, input: ApiCredentialInput, api: State<'_, ApiState>, accounts: State<'_, AccountStore>) -> Res<ApiCheckView> {
+    if let Some(why) = crate::control_server::live_view_blocked(&accounts.control_server(&key)) {
+        return Err(why);
+    }
     let client = api.client()?;
     let cred = match input.kind.as_str() {
         "api_key" => Credential::api_key(&input.secret)?,
@@ -586,4 +609,26 @@ pub async fn mcp_local_call(method: String, params: Option<serde_json::Value>, m
     let req = JsonRpcRequest { jsonrpc: Some("2.0".to_string()), id: Some(serde_json::json!(1)), method, params };
     let resp = mcp_server::dispatch(&mcp, req).await.ok_or_else(|| "No response".to_string())?;
     serde_json::to_value(resp).map_err(|e| e.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// DNS tools and bug report
+// ---------------------------------------------------------------------------
+
+/// `tailscale dns status`: MagicDNS, resolvers, split DNS and search domains (raw text when the format is not understood).
+#[tauri::command]
+pub async fn get_dns_status(app: AppHandle, state: State<'_, AppState>) -> Res<crate::dns::DnsStatus> {
+    TailscaleCli::dns_status(Some(&app), &state.logger).await
+}
+
+/// `tailscale dns query`: one lookup through Tailscale's resolver. The name and type are validated in Rust.
+#[tauri::command]
+pub async fn dns_query(name: String, record_type: Option<String>, app: AppHandle, state: State<'_, AppState>) -> Res<crate::dns::DnsQueryResult> {
+    TailscaleCli::dns_query(&name, record_type.as_deref(), Some(&app), &state.logger).await
+}
+
+/// `tailscale bugreport`: writes a marker into Tailscale's diagnostic logs and returns its ID. Only on an explicit click.
+#[tauri::command]
+pub async fn create_bug_report(diagnose: bool, app: AppHandle, state: State<'_, AppState>) -> Res<crate::bugreport::BugReport> {
+    TailscaleCli::bugreport(diagnose, Some(&app), &state.logger).await
 }

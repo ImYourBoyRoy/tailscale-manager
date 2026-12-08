@@ -1,7 +1,7 @@
 <!-- ./src/lib/views/Accounts.svelte -->
 <script lang="ts">
   import { onDestroy } from 'svelte';
-  import { ExternalLink, LogIn, LogOut, Pencil, Plus, Radio, ShieldCheck, Trash2 } from '@lucide/svelte';
+  import { ChevronDown, ChevronRight, ExternalLink, LogIn, LogOut, Pencil, Plus, Radio, ShieldCheck, Trash2 } from '@lucide/svelte';
   import { tailnet } from '../state/app.svelte';
   import { toasts } from '../state/toast.svelte';
   import { addAccount, cancelLogin, errorMessage, generateAuthUrl, grantOperator, listAccounts, openUrl, refreshLiveAccounts, removeAccountApi, setAccountApi, tailscaleLogout } from '../tauriApi';
@@ -18,6 +18,10 @@
   let flow = $state<Flow | null>(null);
   let authUrl = $state<string | null>(null);
   let starting = $state(false);
+  // Advanced: a custom control server (Headscale and similar). Rust validates the address.
+  let showAdvanced = $state(false);
+  let loginServer = $state('');
+  let flowError = $state('');
   let poll: ReturnType<typeof setInterval> | null = null;
   let giveUp: ReturnType<typeof setTimeout> | null = null;
 
@@ -30,10 +34,11 @@
 
   async function startFlow(kind: Flow) {
     starting = true;
+    flowError = '';
     try {
       const before = tailnet.accounts.length;
       const beforeKey = tailnet.activeAccount?.key;
-      authUrl = kind === 'add' ? await addAccount() : await generateAuthUrl();
+      authUrl = kind === 'add' ? await addAccount(loginServer) : await generateAuthUrl();
       stopPoll();
       poll = setInterval(async () => {
         try {
@@ -56,8 +61,13 @@
         closeFlow(true);
       }, 300_000);
     } catch (e) {
-      toasts.error(errorMessage(e));
-      closeFlow(false);
+      if (kind === 'add') {
+        // Keep the dialog open so a mistyped server address can be corrected.
+        flowError = errorMessage(e);
+      } else {
+        toasts.error(errorMessage(e));
+        closeFlow(false);
+      }
     } finally {
       starting = false;
     }
@@ -65,6 +75,9 @@
 
   function openFlow(kind: Flow) {
     authUrl = null;
+    flowError = '';
+    loginServer = '';
+    showAdvanced = false;
     flow = kind;
     if (kind === 'signin') void startFlow('signin');
   }
@@ -127,6 +140,8 @@
   let removing = $state<AccountView | null>(null);
   let signOutOpen = $state(false);
   let working = $state(false);
+  // Accounts whose live view is not available (custom control server), with Rust's explanation.
+  const liveViewBlocked = $derived(tailnet.accounts.filter((a) => a.live_view_blocked && !a.selected));
 
   function startRename(a: AccountView) {
     renaming = a;
@@ -212,6 +227,7 @@
                 <td class="cell-medium">
                   <div class="cell-title truncate">{tailnet.accountName(a)}</div>
                   <div class="cell-sub lg truncate">{a.account}{a.tailnet !== a.account ? ` · ${a.tailnet}` : ''}</div>
+                  {#if a.control.custom}<div class="cell-sub truncate"><span class="badge accent">Control server: {a.control.host}</span></div>{/if}
                 </td>
                 <td class="nowrap">
                   {#if a.selected}<span class="badge ok"><span class="dot ok"></span> Connected</span>
@@ -229,6 +245,8 @@
                     <button class="btn sm primary" disabled={tailnet.accountBusy} onclick={() => tailnet.switchAccount(a)}>Switch to</button>
                     {#if a.api_enabled}
                       <button class="btn sm" title="Stop reading this account's devices through the API and delete the stored credential" onclick={() => removeApi(a)}><Radio size={14} /> Live view on</button>
+                    {:else if a.live_view_blocked}
+                      <span class="faint">No live view</span>
                     {:else}
                       <button class="btn sm" title="See this account's devices live without switching to it" onclick={() => openApi(a)}><Radio size={14} /> Live view</button>
                     {/if}
@@ -245,6 +263,13 @@
           </tbody>
         </table>
       </div>
+      {#if liveViewBlocked.length}
+        <div class="card-body">
+          {#each liveViewBlocked as a (a.key)}
+            <p class="hint"><strong>{tailnet.accountName(a)}:</strong> {a.live_view_blocked}</p>
+          {/each}
+        </div>
+      {/if}
     {/if}
   </section>
 
@@ -261,15 +286,28 @@
     </div>
   </section>
 
-  <section class="card" aria-label="Admin console">
-    <div class="card-head"><h2>Admin console</h2></div>
-    <div class="card-body row wrap">
-      <button class="btn" onclick={() => openUrl('https://login.tailscale.com/admin/machines')}><ExternalLink size={14} /> Machines</button>
-      <button class="btn" onclick={() => openUrl('https://login.tailscale.com/admin/acls')}><ExternalLink size={14} /> Access controls</button>
-      <button class="btn" onclick={() => openUrl('https://login.tailscale.com/admin/dns')}><ExternalLink size={14} /> DNS</button>
-      <button class="btn" onclick={() => openUrl('https://login.tailscale.com/admin/settings/keys')}><ExternalLink size={14} /> Keys</button>
-    </div>
-  </section>
+  <!-- The links come from Rust: a custom control server has no Tailscale admin console. -->
+  {#if tailnet.activeAccount?.admin_console}
+    {@const admin = tailnet.activeAccount.admin_console}
+    <section class="card" aria-label="Admin console">
+      <div class="card-head"><h2>Admin console</h2></div>
+      <div class="card-body row wrap">
+        <button class="btn" onclick={() => openUrl(admin.machines)}><ExternalLink size={14} /> Machines</button>
+        <button class="btn" onclick={() => openUrl(admin.acls)}><ExternalLink size={14} /> Access controls</button>
+        <button class="btn" onclick={() => openUrl(admin.dns)}><ExternalLink size={14} /> DNS</button>
+        <button class="btn" onclick={() => openUrl(admin.keys)}><ExternalLink size={14} /> Keys</button>
+      </div>
+    </section>
+  {:else if tailnet.activeAccount?.control.custom}
+    <section class="card" aria-label="Admin console">
+      <div class="card-head"><h2>Admin console</h2></div>
+      <div class="card-body">
+        <p class="muted">
+          The connected account uses your own control server (<span class="mono">{tailnet.activeAccount.control.host}</span>), so Tailscale's admin console does not apply. Manage its devices, routes, keys and access rules with that server's own tools.
+        </p>
+      </div>
+    </section>
+  {/if}
 </div>
 
 <!-- Add account / sign in -->
@@ -281,6 +319,21 @@
 >
   {#if !authUrl && flow === 'add'}
     <p class="muted">A browser window opens so you can sign in with the other account (Google, Microsoft, Apple, GitHub, SSO, …). Nothing is typed into this app: Tailscale handles the sign-in.</p>
+    <div>
+      <button type="button" class="btn sm ghost" aria-expanded={showAdvanced} aria-controls="login-server-panel" onclick={() => (showAdvanced = !showAdvanced)}>
+        {#if showAdvanced}<ChevronDown size={14} />{:else}<ChevronRight size={14} />{/if} Advanced: control server
+      </button>
+    </div>
+    {#if showAdvanced}
+      <div class="field" id="login-server-panel">
+        <label for="login-server">Control server address</label>
+        <input id="login-server" class="input mono" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://headscale.example.com" bind:value={loginServer} onkeydown={(e) => e.key === 'Enter' && startFlow('add')} />
+        <span class="hint">
+          Leave empty to use Tailscale. For a self-hosted server such as Headscale, enter its https:// address (http:// only for localhost). After the browser step you finish registering the device on your server. Tailscale's admin console and the live view of other accounts do not work with a custom server.
+        </span>
+      </div>
+    {/if}
+    {#if flowError}<div class="banner danger" role="alert"><div class="grow break-anywhere">{flowError}</div></div>{/if}
   {:else if !authUrl}
     <p class="muted">Preparing the sign-in link…</p>
   {:else}
@@ -289,6 +342,7 @@
       <CopyButton value={authUrl} label="Copy sign-in link" />
       <button class="btn sm" onclick={() => openUrl(authUrl as string)}><ExternalLink size={14} /> Open again</button>
     </div>
+    {#if loginServer.trim()}<p class="hint">The page on your server explains how to approve this device (for Headscale, an administrator registers it on the server).</p>{/if}
     <p class="muted" role="status">Waiting for you to finish in the browser… this window closes by itself.</p>
   {/if}
   {#snippet footer()}

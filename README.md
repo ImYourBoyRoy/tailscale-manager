@@ -22,9 +22,11 @@ All screenshots use a fictional tailnet.
 - **Devices**: sortable, searchable table with connection path, traffic, last handshake and key expiry. Per-device details, latency ping (direct or relayed), Taildrop (send by dropping files onto the window; **receive** the inbox into Downloads), copy IP / MagicDNS name.
 - **Exit nodes**: one-click use / stop, "suggest best node" (Tailscale's own recommendation), location, local-network access toggle.
 - **Settings**: toggles read the *live* preferences (`tailscale debug prefs`) and apply instantly with `tailscale set`: DNS, accept subnet routes, shields up, SSH, exit-node advertising, advertised subnet routes, web client, auto-update, hostname. Serve / Funnel / Tailnet Lock status.
-- **Network**: UDP / IPv4 / IPv6 / NAT diagnostics and relay latency with real region names from the live DERP map.
+- **Network**: UDP / IPv4 / IPv6 / NAT diagnostics and relay latency with real region names from the live DERP map. A **DNS** card shows whether this device uses Tailscale DNS, MagicDNS and its suffix, resolvers, split-DNS routes, fallback resolvers and search domains (from `tailscale dns status`), plus a small tester that looks up a name through Tailscale's resolver (`tailscale dns query`). Both are read-only; if a future client prints a format the app does not recognise, the card shows the raw text instead of failing.
 - **Multiple accounts**: stay signed in to several Tailscale accounts and switch between them in one click (top-bar menu or the Accounts page). Add an account without signing out of the current one, give accounts friendly names, remove or sign out. Tailscale connects **one account at a time**; Tailscale itself remembers each sign-in, so switching never asks for a password. The Devices page can show **all accounts** side by side: the connected account live, the others from a snapshot taken while they were active (clearly marked, with its age).
 - **Live view of other accounts** (optional): to see another account's devices live without switching to it, you create a **read-only** credential yourself in that account's admin console (an API access token, or an OAuth client with only the `devices:core:read` scope) and paste it in the Accounts page. It is checked against the Tailscale API and stored only in your operating system's keychain; `accounts.json` records just an on/off flag. Without a credential the other accounts keep showing snapshots. This feature has not yet been tested on real hardware.
+- **Custom control server (Headscale and similar)**: **Add account → Advanced: control server** signs in with `tailscale login --login-server=<url>`. See [Headscale / custom control server](#headscale--custom-control-server) for what is and is not supported.
+- **Bug report ID**: **Updates → Create bug report** runs `tailscale bugreport` after an explicit confirmation that explains what it does, and gives you the ID to copy for Tailscale support.
 - **Updates**: Tailscale Manager updates itself (see [In-app updates](#in-app-updates)); the same page checks the Tailscale client against apt / Homebrew / winget. Operator permission (Linux) and admin-console shortcuts live on the Accounts and Devices pages.
 - **Setup check**: when Tailscale is missing, stopped, signed out, too old or the Linux operator permission is absent, the app says so in plain words with the fix (also under Updates).
 - **Taildrop inbox awareness**: files sent to this device are detected and announced (desktop notification, tray entry **Receive N waiting files**, a count on **Receive files**); nothing is received until you choose to. Toggle under Settings, This app, Notifications.
@@ -33,6 +35,17 @@ All screenshots use a fictional tailnet.
 - **Desktop notifications** (all configurable): a key about to expire, Tailscale connecting / disconnecting, the exit node going offline, optionally devices coming and going. One shared background monitor polls Tailscale (fast while the window is visible, slow in the tray), so nothing else hits the CLI.
 - Light and dark themes that follow your OS. Keyboard: `Ctrl/⌘ K` command palette, `Ctrl/⌘ 1–8` switch pages, `/` searches devices, ``Ctrl/⌘ ` `` toggles the debug console.
 - **AI agents**: local MCP server over HTTP with bearer-token auth, or headless over stdio with `tailscale-manager --mcp-stdio` (see [Security](#security)).
+
+## Headscale / custom control server
+
+Self-hosters can sign in to a control server other than Tailscale's, such as [Headscale](https://headscale.net). On the Accounts page choose **Add account**, open **Advanced: control server** and enter the server's base address. The app runs `tailscale login --login-server=<address>` (the flag is listed in the client's own `tailscale login --help`; Headscale documents the same flow for `tailscale up`).
+
+- **Address rules** (checked in Rust before anything runs): `https://` only, or `http://` for `localhost`, `127.0.0.1` and `[::1]` (development servers); host and optional port only (no path, query, user name or password); at most 255 characters; no spaces. Tailscale's own address is treated as "no custom server".
+- **Which server an account uses** is shown on the Accounts page. The daemon reports it only for the connected account (`ControlURL` in `tailscale debug prefs`), so the app learns it while the account is connected and remembers it in `accounts.json`; an account it has never seen connected shows no server.
+- **Not applicable to a custom server, and therefore hidden or refused:** the Tailscale admin-console shortcuts (they would open the wrong place), the optional live view of other accounts (it uses the Tailscale API at api.tailscale.com), and the admin-console link in the setup check. The setup check names the server instead.
+- **Registration** is finished on your server: Tailscale Manager opens the link the client prints (only when it points at the server you typed) and waits; approving the device is done with the server's own tools.
+- Funnel is not available on Headscale (see Headscale's [feature list](https://headscale.net/stable/about/features/)); Serve, MagicDNS, split DNS, exit nodes and routes are.
+- **Not yet verified on real hardware:** the author tested the validation, argument passing and sign-in-link handling with unit tests and a stand-in script, never against a real Headscale server. [docs/PLATFORM_TESTING.md](docs/PLATFORM_TESTING.md) has a manual test.
 
 ## Install
 
@@ -125,6 +138,8 @@ The MCP server can reconfigure your VPN, so it is locked down:
 - `window.open` is not used; links open through an https-only command.
 - **Credentials**: the optional live-view credential lives only in the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service), is sent only to `https://api.tailscale.com` in an `Authorization` header or the OAuth token request, and is never logged or written to a file. Passwords are never handled: sign-in happens in your browser.
 
+The bug-report helper is deliberately not an MCP tool: it marks diagnostic logs that Tailscale can read, so it only runs from a click in the app.
+
 Anyone holding the token can use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`), so treat it like a password.
 
 ### Connect Claude Code
@@ -143,7 +158,7 @@ claude mcp add tailscale -- tailscale-manager --mcp-stdio
 
 Tools (the list comes from the server itself, so the AI agents page always matches it):
 
-- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
+- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_dns_status`, `dns_query` (name, optional record type), `suggest_exit_node`, `run_netcheck`, `get_logs`.
 - Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node` and `set_prefs`.
 
 `set_prefs` changes only a short allow-list on this device: `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes` (the complete list of ranges to advertise; `[]` clears them, and an existing exit-node offer is kept). SSH, the web client, the hostname and update settings are not available to agents. Ranges are validated first (for example `192.168.1.5/24` is refused with the correct network address), the settings are read back afterwards, and anything that did not stick is reported. Offered routes and exit-node status still have to be approved in the Tailscale admin console; the app cannot do that (yet).

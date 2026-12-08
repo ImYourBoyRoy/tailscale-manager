@@ -7,6 +7,7 @@
   import type { UpdateCheckResult } from '../types';
   import Dialog from '../ui/Dialog.svelte';
   import AppUpdateCard from '../ui/AppUpdateCard.svelte';
+  import BugReportCard from '../ui/BugReportCard.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
   import SetupCheck from '../ui/SetupCheck.svelte';
 
@@ -66,6 +67,8 @@
   {/if}
 
   <SetupCheck />
+
+  <BugReportCard />
 
   <section class="card" aria-label="Version details">
     <div class="card-head"><h2>Version</h2></div>

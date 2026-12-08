@@ -10,7 +10,10 @@ import type {
   AppSettings,
   AppSettingsView,
   AppUpdateState,
+  BugReport,
   Diagnostics,
+  DnsQueryResult,
+  DnsStatus,
   InstallInfo,
   Insights,
   McpTool,
@@ -172,11 +175,36 @@ const workStatus = (): TailscaleStatus => ({
   }
 });
 
+const HOME_SUFFIX = 'home.hs.example.net';
+const homeSelf = peer({ HostName: 'workstation', OS: 'linux', ip: '100.64.0.10', KeyExpiry: inDays(300) });
+const homePeer = (p: Partial<TailscalePeer> & { HostName: string; OS: string; ip: string }) =>
+  peer({ ...p, UserID: 3001, DNSName: `${p.HostName.toLowerCase()}.${HOME_SUFFIX}.` });
+
+/** A third, fictional account on a self-hosted (Headscale) control server. */
+const homeStatus = (): TailscaleStatus => ({
+  Version: '1.96.2-t0000000-g0000000',
+  TUN: true,
+  BackendState: 'Running',
+  HaveNodeKey: true,
+  TailscaleIPs: homeSelf.TailscaleIPs,
+  MagicDNSSuffix: HOME_SUFFIX,
+  Health: [],
+  CurrentTailnet: { Name: 'homelab', MagicDNSSuffix: HOME_SUFFIX, MagicDNSEnabled: true },
+  Self: { ...homeSelf, UserID: 3001, DNSName: `workstation.${HOME_SUFFIX}.` },
+  User: { '3001': { ID: 3001, LoginName: 'alex@hs.example.net', DisplayName: 'Alex Morgan' } },
+  Peer: {
+    a: homePeer({ HostName: 'nas', OS: 'linux', ip: '100.64.0.40', CurAddr: '198.51.100.40:41641', Active: true, RxBytes: 2_100_000_000, TxBytes: 400_000_000, LastHandshake: iso(30_000) }),
+    b: homePeer({ HostName: 'pi-hole', OS: 'linux', ip: '100.64.0.41', Relay: 'nyc', LastHandshake: iso(600_000) })
+  }
+});
+
 interface MockAccountDef {
   id: string;
   tailnet: string;
   account: string;
   label: string | null;
+  /** Control server of a self-hosted account; absent means Tailscale's own service. */
+  controlUrl?: string;
   api?: boolean;
   build: () => TailscaleStatus;
   /** When this account's devices were last captured while it was active (ms ago). */
@@ -186,7 +214,8 @@ interface MockAccountDef {
 let activeId = '5708';
 let accountDefs: MockAccountDef[] = [
   { id: '5708', tailnet: 'alex@example.com', account: 'alex@example.com', label: 'Personal', build: personalStatus, syncedAgo: 0 },
-  { id: '9001', tailnet: 'acme-labs.org', account: 'alex@acme-labs.org', label: null, build: workStatus, syncedAgo: 3 * 3_600_000 }
+  { id: '9001', tailnet: 'acme-labs.org', account: 'alex@acme-labs.org', label: null, build: workStatus, syncedAgo: 3 * 3_600_000 },
+  { id: '9002', tailnet: 'homelab', account: 'alex@hs.example.net', label: 'Homelab', controlUrl: 'https://hs.example.net', build: homeStatus, syncedAgo: 26 * 3_600_000 }
 ];
 const keyOf = (d: MockAccountDef) => `${d.tailnet}|${d.account}`;
 
@@ -232,7 +261,22 @@ export const mockAccounts = (): AccountView[] =>
       device_count: snap.peers.length,
       online_count: snap.peers.filter((p) => p.online).length,
       api_enabled: d.api === true,
-      snapshot_source: snap.source
+      snapshot_source: snap.source,
+      // Stand-ins for what control_server.rs decides.
+      control: d.controlUrl
+        ? { known: true, custom: true, url: d.controlUrl, host: new URL(d.controlUrl).hostname }
+        : { known: true, custom: false, url: 'https://controlplane.tailscale.com', host: 'controlplane.tailscale.com' },
+      admin_console: d.controlUrl
+        ? null
+        : {
+            machines: 'https://login.tailscale.com/admin/machines',
+            acls: 'https://login.tailscale.com/admin/acls',
+            dns: 'https://login.tailscale.com/admin/dns',
+            keys: 'https://login.tailscale.com/admin/settings/keys'
+          },
+      live_view_blocked: d.controlUrl
+        ? `Live view uses the Tailscale API (api.tailscale.com), which does not manage devices on your own control server (${new URL(d.controlUrl).hostname}). Switch to this account to see its devices; the app keeps a snapshot while it is connected.`
+        : null
     };
   });
 
@@ -476,6 +520,8 @@ export function mockMcpTools(): McpTool[] {
     { name: 'get_prefs', description: "Read this device's Tailscale settings. More detail in the desktop app.", annotations: read },
     { name: 'list_routes', description: 'Subnet routes and exit nodes from this device\'s point of view.', annotations: read },
     { name: 'whois', description: 'Which device and user owns a tailnet IP address.', inputSchema: { properties: { target: { type: 'string' } }, required: ['target'] }, annotations: read },
+    { name: 'get_dns_status', description: "This device's DNS setup: MagicDNS, resolvers, split-DNS routes and search domains.", annotations: read },
+    { name: 'dns_query', description: "Look up a name through Tailscale's DNS resolver. Read-only.", inputSchema: { properties: { name: { type: 'string' }, type: { type: 'string' } }, required: ['name'] }, annotations: read },
     { name: 'switch_account', description: 'WRITE: switch the active Tailscale account. Only one account is connected at a time.', inputSchema: { properties: { account: { type: 'string' } }, required: ['account'] }, annotations: write },
     { name: 'set_prefs', description: "WRITE: change this device's settings (routes, DNS, exit-node offer).", annotations: write }
   ];
@@ -500,3 +546,40 @@ export const mockSetFavorite = (id: string, on: boolean): string[] => {
   if (on) favorites.push(id);
   return favorites;
 };
+
+// ---- DNS tools and bug report (fictional stand-ins for dns.rs / bugreport.rs) ----
+export const mockDnsStatus = (): DnsStatus => ({
+  source: 'json',
+  tailscale_dns: true,
+  magic_dns: true,
+  magic_dns_suffix: SUFFIX,
+  self_dns_name: `workstation.${SUFFIX}`,
+  resolvers: ['192.0.2.53', '2001:db8::53'],
+  split_routes: [
+    { domain: 'corp.example.com.', resolvers: ['198.51.100.7'] },
+    { domain: 'ts.net.', resolvers: ['192.0.2.53', '2001:db8::53'] }
+  ],
+  fallback_resolvers: ['203.0.113.1'],
+  search_domains: [SUFFIX, 'corp.example.com'],
+  raw: '(browser preview)'
+});
+
+export const mockDnsQuery = (name: string, type: string | null): DnsQueryResult => {
+  const known = name.replace(/\.$/, '').toLowerCase().endsWith(SUFFIX);
+  const t = (type || 'A').toUpperCase();
+  return {
+    source: 'json',
+    name,
+    query_type: t,
+    response_code: known ? 'Success' : 'NameError',
+    ok: known,
+    resolvers: ['192.0.2.53', '2001:db8::53'],
+    answers: known && t === 'A' ? [{ name: `${name.replace(/\.$/, '')}.`, ttl: 5, record_type: 'A', body: '100.64.0.10' }] : [],
+    raw: '(browser preview)'
+  };
+};
+
+export const mockBugReport = (diagnose: boolean): BugReport => ({
+  id: 'BUG-0000000000000000000000000000000000000000000000000000000000000000-20260101000000Z-00000000example',
+  diagnose
+});

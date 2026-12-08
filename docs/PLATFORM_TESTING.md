@@ -134,6 +134,20 @@ Needs at least two accounts you control. Use throwaway accounts where possible.
 - [ ] `accounts.json` exists, contains labels, the live-view flag and device names only (no keys, tokens or passwords), and on Linux/macOS has mode `0600` (`ls -l`).
 - [ ] If `tailscale switch` is unavailable on your client, the Accounts page shows an error and the rest of the app keeps working.
 
+### 9a. Custom control server (Headscale), DNS card, bug report ID
+
+Needs a Headscale server you run yourself (a throwaway one on localhost or a lab host is best). Never use this against a production tailnet, and note that none of this has been run against a real Headscale server yet.
+
+- [ ] **Validation**: Add account, Advanced: control server. These must be refused with a readable message and nothing started: `http://hs.example.com`, `https://user:pw@hs.example.com`, `hs.example.com`, `https://hs.example.com/path`, an address with a space.
+- [ ] **Sign in**: enter your server's `https://` address, **Open browser**. Expected: the browser opens the server's registration page (the link starts with your server's address); complete the registration on the server (Headscale: see its registration docs). The dialog closes by itself and the account appears with a **Control server: <host>** badge.
+- [ ] A server that is down or wrong: expected an error after about 15 seconds that names the address; the browser does **not** open `login.tailscale.com`.
+- [ ] `tailscale debug prefs` shows your server in `ControlURL`; after switching to another account and back, the badge is still there (stored in `accounts.json` as `control_url`).
+- [ ] With the Headscale account connected: Accounts page shows no Tailscale **Admin console** card (a note instead), Devices details show no **Admin console** button, the setup check has a **Control server** note, and a **NeedsMachineAuth** state does not link to login.tailscale.com.
+- [ ] With another (Tailscale) account connected, the Headscale account shows **No live view** with the explanation, and `set_account_api` for it is refused.
+- [ ] Local dev server: `http://127.0.0.1:<port>` is accepted; its sign-in link opens.
+- [ ] **DNS card** (Network page): MagicDNS, resolvers, split DNS and search domains match `tailscale dns status`; try with MagicDNS on and off and with a custom nameserver. Look up a tailnet device name (type A) and `example.com`; a name with a space or leading `-` is refused. The MCP tools `get_dns_status` and `dns_query` return the same data and need no password prompt.
+- [ ] **Bug report** (Updates page): the dialog explains what is shared and nothing runs until **Create ID** is pressed; the ID (`BUG-...`) can be copied. Try with and without the extra system checks. If it fails with "access denied", grant operator permission first (Accounts page). Record whether the ID appeared on stdout or stderr on your client.
+
 ## 10. System tray
 
 - [ ] A tray / menu-bar icon appears (Linux GNOME needs the AppIndicator extension; see the support matrix). macOS: icon is monochrome and adapts to light and dark menu bars.

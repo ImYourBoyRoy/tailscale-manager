@@ -10,11 +10,14 @@
 mod accounts;
 mod agent_tools;
 mod app_update;
+mod bugreport;
 mod clipboard;
 mod commands;
+mod control_server;
 mod credentials;
 mod debug_logger;
 mod diagnostics;
+mod dns;
 mod events;
 mod favorites;
 mod insights;
@@ -131,6 +134,9 @@ pub fn run() {
             commands::clear_debug_logs,
             commands::get_mcp_info,
             commands::mcp_local_call,
+            commands::get_dns_status,
+            commands::dns_query,
+            commands::create_bug_report,
         ])
         .setup(|app| {
             let handle = app.handle();

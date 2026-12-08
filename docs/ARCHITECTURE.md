@@ -44,6 +44,9 @@ Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | `tsapi.rs` | Client for the Tailscale control-plane API (`https://api.tailscale.com`, read-only device listing) with API-token and OAuth-client authentication; redacted `Debug`, fixed error text, no redirects. |
 | `credentials.rs` | `CredentialStore` over the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service through a pure-Rust client). Blocking calls; callers use `spawn_blocking`. |
 | `diagnostics.rs` | Setup check: CLI present and recent enough (1.60.0 recommended), daemon reachable, permission to control it, sign-in state, operator, MCP port, keychain availability. |
+| `control_server.rs` | Pure rules for custom control servers (Headscale and similar): strict validation and normalisation of a `--login-server` address (https, or http for loopback only; no path, credentials, whitespace; length cap), whether a server is Tailscale's own service, the `ControlServer` shown per account, the admin-console links (none for a custom server), why the Tailscale-API live view does not apply, and which printed sign-in link may be opened automatically. `accounts.rs` stores the control URL learned from `ControlURL` of the connected account. |
+| `dns.rs` | `tailscale dns status` / `dns query`: pure parsers (JSON first, text second, raw text as the last resort), strict validation of the query name and record type, and the thin `TailscaleCli::dns_status` / `dns_query` wrappers. Read-only; `is_read_only` lets both run without elevation. |
+| `bugreport.rs` | `tailscale bugreport [--diagnose]`: fixed arguments (no user text), ID extraction from either output stream. UI-only by design (not an MCP tool). |
 | `mcp_server.rs` | Embedded axum HTTP server on `127.0.0.1:46382`, auth guard (bearer token, `Origin` and `Host` checks), JSON-RPC dispatch, tool definitions, token creation, `write_private_file`, and the stdio transport. |
 | `tailscale_update.rs` | Tailscale client version check and upgrade through apt (Linux), Homebrew (macOS) or winget (Windows). |
 | `app_update.rs` | Updates of this app. Classifies the install (AppImage, macOS app, Windows installer, Linux package, disk image, development, other) to decide whether it can replace itself; checks the signed release manifest through `tauri-plugin-updater` (about twice a day, or on demand); downloads with progress and signature verification; installs and restarts; remembers skipped and announced versions (`app-update.json`) and a "just updated" marker so the window reopens after a restart; sends one notification per version and feeds the tray entry. Publishes one `AppUpdateState` through the `app-update` event; the UI never infers anything. Tested end to end against a local release server (tampered package, downgrade attempt, unreachable server). |
@@ -157,7 +160,7 @@ registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes argum
 | `ping_peer` | `target` | `PingResult` | `tailscale ping --c=3 --until-direct=false --timeout=5s <target>`. |
 | `forget_peer` | `target` | `String` | `tailscale forget <target>`. |
 | `generate_auth_url` | none | `String` (URL) | Browser sign-in for a signed-out device (`tailscale up`); keeps the pending process so it can be cancelled. |
-| `add_account` | none | `String` (URL) | `tailscale login` for an additional account, keeping the current one signed in. |
+| `add_account` | `login_server?` | `String` (URL) | `tailscale login [--login-server=<url>]` for an additional account, keeping the current one signed in. The optional control-server address is validated in Rust first (`control_server.rs`). |
 | `cancel_login` | none | `()` | Drops the pending sign-in process. |
 | `list_accounts` | none | `Vec<AccountView>` | `tailscale switch --list --json` merged with labels and snapshot summaries. |
 | `get_account_snapshots` | none | `HashMap<String, Snapshot>` | Reads stored per-account device snapshots (no CLI call). |
@@ -183,6 +186,11 @@ registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes argum
 | `clear_debug_logs` | none | none | Clears the ring buffer. |
 | `get_mcp_info` | none | `McpInfo` (endpoint, port, token, listening, error) | What the AI agents page shows. |
 | `mcp_local_call` | `method`, `params?` | JSON-RPC response | Runs a JSON-RPC request in process for the tool tester (no HTTP, no token). |
+| `get_dns_status` | none | `DnsStatus` | `tailscale dns status --json`, else `tailscale dns status` (text); `source` is `json`, `text` or `raw`. |
+| `dns_query` | `name`, `record_type?` | `DnsQueryResult` | `tailscale dns query --json <name> [type]` (retried once without `--json` on old clients). Name and type validated first. |
+| `create_bug_report` | `diagnose` | `BugReport` (`id`, `diagnose`) | `tailscale bugreport [--diagnose]`. Only after the confirmation dialog. |
+
+`list_accounts` additionally learns the connected account's control server (`ControlURL` from the preferences) and `AccountView` carries `control` (`known`, `custom`, `url`, `host`), `admin_console` (links, `null` for a custom server) and `live_view_blocked` (reason, or `null`). `set_account_api` refuses accounts on a custom control server.
 
 To regenerate this list after a change:
 
@@ -197,7 +205,7 @@ grep -A2 '#\[tauri::command\]' src-tauri/src/commands.rs | grep -E 'fn [a-z_]+'
 - stdio: `tailscale-manager --mcp-stdio` serves the same JSON-RPC methods over stdin/stdout, one
   message per line, with no window and no token (the parent process owns the pipes). On a Windows
   release build, which has no console, use the HTTP endpoint instead.
-- Read-only tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
+- Read-only tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_dns_status`, `dns_query`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
 - Write tools: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`.
 - `tools/list` is the single source of the tool list. Every entry carries the standard `annotations.readOnlyHint`; the AI agents page reads it instead of keeping its own copy.
 - `agent_tools.rs` holds the pure rules (no I/O): which settings `set_prefs` may change (an allow-list), CIDR validation, merging requested subnet routes with an existing exit-node offer (`--advertise-routes` replaces the whole list), the read-back comparison, and the presentation of preferences and routes. `mcp_server.rs` only runs the CLI calls around them.

@@ -6,6 +6,7 @@
   import { errorMessage, fetchDerpRegions, fetchNetcheck } from '../tauriApi';
   import { formatLatency, toMs } from '../format';
   import type { DerpRegion, NetcheckResult } from '../types';
+  import DnsCard from '../ui/DnsCard.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
 
   let data = $state<NetcheckResult | null>(null);
@@ -104,4 +105,6 @@
       </div>
     {/if}
   </section>
+
+  <DnsCard />
 </div>
