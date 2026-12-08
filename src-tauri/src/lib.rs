@@ -120,6 +120,7 @@ pub fn run() {
             commands::remove_account_api,
             commands::refresh_live_accounts,
             commands::get_admin_settings,
+            commands::get_admin_scopes,
             commands::set_admin_credential,
             commands::remove_admin_credential,
             commands::set_admin_capabilities,

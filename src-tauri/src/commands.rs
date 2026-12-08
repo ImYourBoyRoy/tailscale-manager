@@ -7,7 +7,7 @@
 
 use crate::AppState;
 use crate::admin::{AdminHub, ApplyResult, DevicesResult, PendingView, PolicyView, RouteApproval, ValidationView};
-use crate::admin_logic::{AdminSettings, AuthKeyRequest};
+use crate::admin_logic::{AdminSettings, AuthKeyRequest, ScopeRow, scope_table};
 use crate::tsadmin::{AdminCheck, AuthKeyCreated};
 use crate::app_update::{AppUpdateState, AppUpdates};
 use crate::accounts::{AccountStore, AccountView, Snapshot, account_key};
@@ -567,6 +567,12 @@ fn admin_credential_from(input: &ApiCredentialInput) -> Res<Credential> {
 #[tauri::command]
 pub fn get_admin_settings(admin: State<'_, AdminState>) -> HashMap<String, AdminSettings> {
     admin.0.as_ref().map(|h| h.all_settings().into_iter().collect()).unwrap_or_default()
+}
+
+/// The scopes each admin capability needs (the UI shows this instead of keeping its own copy).
+#[tauri::command]
+pub fn get_admin_scopes() -> Vec<ScopeRow> {
+    scope_table()
 }
 
 /// Proves the credential works, stores it in the keychain (separate from the live-view credential),

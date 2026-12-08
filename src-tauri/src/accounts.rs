@@ -457,6 +457,28 @@ mod tests {
     }
 
     #[test]
+    fn admin_flags_persist_normalised_and_old_files_still_load() {
+        let path = temp_path("admin-flags.json");
+        // An accounts.json written before the admin layer existed has no `admin` field.
+        std::fs::write(&path, r#"{"version":1,"accounts":{"a.org|x@a.org":{"label":"A"}}}"#).unwrap();
+        let store = AccountStore::load(Some(path.clone()));
+        assert_eq!(store.admin_settings("a.org|x@a.org"), AdminSettings::default());
+        assert!(store.admin_accounts().is_empty());
+
+        // Capabilities without a credential are dropped; with one they are kept and persisted.
+        let want = AdminSettings { credential: false, read: true, approve_routes: true, propose_policy: true, devices: true };
+        assert_eq!(store.set_admin_settings("a.org|x@a.org", want).unwrap(), AdminSettings::default());
+        let on = AdminSettings { credential: true, read: true, approve_routes: true, propose_policy: false, devices: false };
+        store.set_admin_settings("a.org|x@a.org", on).unwrap();
+        let again = AccountStore::load(Some(path.clone()));
+        assert_eq!(again.admin_settings("a.org|x@a.org"), on);
+        assert_eq!(again.admin_accounts().len(), 1);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("approve_routes") && !text.to_lowercase().contains("secret"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
     fn api_snapshots_and_flag_round_trip() {
         let store = AccountStore::load(None);
         let key = account_key("acme.org", "a@acme.org");

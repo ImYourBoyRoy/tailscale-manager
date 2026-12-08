@@ -585,9 +585,9 @@ mod tests {
         let doc = api(&base).policy(&key()).await.unwrap();
         assert_eq!(doc.etag, "\"abc123\"");
         assert!(doc.text.contains("// keep me"), "comments survive");
-        let log = log.lock();
+        let log = log.lock().clone();
         assert_eq!(log[0].target, "/api/v2/tailnet/-/acl");
-        assert!(!log[0].headers.contains_key("accept"), "HuJSON is the documented default");
+        assert_ne!(log[0].headers.get("accept").map(String::as_str), Some("application/json"), "HuJSON is the documented default, so JSON is not requested");
 
         let (base, _) = serve(|_| reply(200, "{}")).await;
         let e = api(&base).policy(&key()).await.unwrap_err();
@@ -644,7 +644,7 @@ mod tests {
         a.expire_device(&key(), "nAAA").await.unwrap();
         a.set_device_tags(&key(), "nAAA", &["tag:b".into(), "tag:a".into()]).await.unwrap();
         a.delete_device(&key(), "nAAA").await.unwrap();
-        let log = log.lock();
+        let log = log.lock().clone();
         let seen: Vec<(&str, &str)> = log.iter().map(|r| (r.method.as_str(), r.target.as_str())).collect();
         assert_eq!(
             seen,
@@ -669,7 +669,7 @@ mod tests {
         let created = api(&base).create_auth_key(&key(), &AuthKeyRequest::default()).await.unwrap();
         assert_eq!(created.key, "tskey-auth-SHOWNONCE");
         assert_eq!(created.id, "k123");
-        let log = log.lock();
+        let log = log.lock().clone();
         assert_eq!((log[0].method.as_str(), log[0].target.as_str()), ("POST", "/api/v2/tailnet/-/keys"));
         let body: Value = serde_json::from_str(&log[0].body).unwrap();
         assert_eq!(body["expirySeconds"], 86_400);

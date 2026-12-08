@@ -351,6 +351,8 @@ impl AdminHub {
 
     // ---- policy proposals ---------------------------------------------------------------------
 
+    /// By exact account key (tests; agents go through `AgentAdmin`, which picks the account).
+    #[cfg(test)]
     pub async fn propose_policy(&self, key: &str, policy: &str, note: &str) -> Result<ProposalFiled, String> {
         let cred = self.authorised(key, Cap::ProposePolicy).await?;
         self.propose_with(key, &cred, policy, note).await
@@ -848,11 +850,10 @@ mod tests {
             assert_eq!(std::fs::metadata(&out.backup).unwrap().permissions().mode() & 0o777, 0o600);
         }
         assert_eq!(r.state.lock().policy, POLICY1);
-        let log = r.log.lock();
+        let log = r.log.lock().clone();
         let write = log.iter().find(|q| q.method == "POST" && q.target == "/api/v2/tailnet/-/acl").unwrap();
         assert_eq!(write.headers.get("if-match").map(String::as_str), Some("\"v1\""));
         assert_eq!(write.body, POLICY1);
-        drop(log);
         assert_eq!(out.new_etag.as_deref(), Some("\"v2\""));
         assert!(r.hub.pending(ACCOUNT).await.unwrap().is_none());
         // Applying the same proposal again is refused: it is gone.

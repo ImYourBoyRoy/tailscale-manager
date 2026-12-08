@@ -67,6 +67,22 @@ impl Cap {
     }
 }
 
+/// One row of the scope table, for the UI: the capability's settings key and the scopes it needs.
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct ScopeRow {
+    pub capability: &'static str,
+    pub scopes: &'static [&'static str],
+}
+
+/// The scopes every capability needs, in the order the UI lists the capabilities. The web layer
+/// shows this instead of keeping its own copy.
+pub fn scope_table() -> Vec<ScopeRow> {
+    [(Cap::Read, "read"), (Cap::ApproveRoutes, "approve_routes"), (Cap::ProposePolicy, "propose_policy"), (Cap::Devices, "devices")]
+        .into_iter()
+        .map(|(cap, capability)| ScopeRow { capability, scopes: cap.scopes() })
+        .collect()
+}
+
 /// Per-account admin settings. Flags only: the credential itself lives in the OS keychain.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -318,7 +334,7 @@ pub fn resolve_device<'a>(devices: &'a [ApiDevice], query: &str) -> Result<&'a A
     if q.is_empty() || q.chars().count() > 253 || q.chars().any(char::is_control) {
         return Err("Name the device by its host name, MagicDNS name, Tailscale address or node id.".to_string());
     }
-    let lq = q.to_lowercase();
+    let lq = q.trim_end_matches('.').to_lowercase();
     let exact_id: Vec<&ApiDevice> = devices.iter().filter(|d| d.node_id == q || d.id == q).collect();
     if let [one] = exact_id.as_slice() {
         return Ok(one);
@@ -705,6 +721,13 @@ mod tests {
         assert_eq!(Cap::ApproveRoutes.scopes(), &["devices:routes"]);
         assert!(Cap::ProposePolicy.scopes().contains(&"policy_file"));
         assert_eq!(Cap::Devices.scopes(), &["devices:core", "auth_keys"]);
+    }
+
+    #[test]
+    fn the_ui_scope_table_lists_every_capability_once() {
+        let t = scope_table();
+        assert_eq!(t.iter().map(|r| r.capability).collect::<Vec<_>>(), vec!["read", "approve_routes", "propose_policy", "devices"]);
+        assert!(t.iter().all(|r| !r.scopes.is_empty()));
     }
 
     #[test]
