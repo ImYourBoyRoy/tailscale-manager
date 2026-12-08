@@ -14,6 +14,7 @@
  * of the user's own tailnets; it never holds keys, tokens or passwords.
  */
 
+use crate::control_server::{AdminConsole, ControlServer, admin_console, describe, live_view_blocked, normalize_reported};
 use crate::mcp_server::write_private_file;
 use crate::tailscale::{TailscalePeer, TailscaleStatus};
 use parking_lot::Mutex;
@@ -110,6 +111,9 @@ struct AccountRecord {
     /// A control-plane API credential is stored in the OS keychain for this account (never the secret itself).
     #[serde(default)]
     api_enabled: bool,
+    /// The control server last seen for this account while it was connected (normalised). Absent until observed.
+    #[serde(default)]
+    control_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -135,6 +139,12 @@ pub struct AccountView {
     pub api_enabled: bool,
     /// Source of the stored snapshot ("local" or "api").
     pub snapshot_source: Option<String>,
+    /// Which control server the account signs in to (Tailscale's own service or a custom one such as Headscale).
+    pub control: ControlServer,
+    /// Tailscale admin-console shortcuts; `None` for a custom control server, where they would point at the wrong place.
+    pub admin_console: Option<AdminConsole>,
+    /// Why the Tailscale API live view cannot be used for this account (custom control server); `None` when it can.
+    pub live_view_blocked: Option<String>,
 }
 
 fn snapshot_peer(p: &TailscalePeer) -> SnapshotPeer {
@@ -263,6 +273,7 @@ impl AccountStore {
                 let key = account_key(&p.tailnet, &p.account);
                 let rec = data.accounts.get(&key);
                 let snap = rec.and_then(|r| r.snapshot.as_ref());
+                let control = describe(rec.and_then(|r| r.control_url.as_deref()));
                 AccountView {
                     key,
                     id: p.id.clone(),
@@ -278,9 +289,35 @@ impl AccountStore {
                         .unwrap_or(0),
                     api_enabled: rec.is_some_and(|r| r.api_enabled),
                     snapshot_source: snap.map(|s| s.source.clone()),
+                    admin_console: admin_console(&control),
+                    live_view_blocked: live_view_blocked(&control),
+                    control,
                 }
             })
             .collect()
+    }
+
+    /// Remembers the control server of the connected account. The daemon reports it only for the
+    /// active account (`ControlURL` in the preferences), so it is learned while an account is active and
+    /// kept for the time it is not. Returns whether anything changed.
+    pub fn observe_control(&self, profiles: &[Profile], reported_url: &str) -> Result<bool, String> {
+        let Some(active) = profiles.iter().find(|p| p.selected) else {
+            return Ok(false);
+        };
+        let key = account_key(&active.tailnet, &active.account);
+        let url = normalize_reported(reported_url);
+        let mut data = self.data.lock();
+        if data.accounts.get(&key).and_then(|r| r.control_url.as_deref()) == Some(url.as_str()) {
+            return Ok(false);
+        }
+        data.version = 1;
+        data.accounts.entry(key).or_default().control_url = Some(url);
+        self.persist(&data).map(|_| true)
+    }
+
+    /// The control server known for an account key (unknown servers report `known: false`).
+    pub fn control_server(&self, key: &str) -> ControlServer {
+        describe(self.data.lock().accounts.get(key).and_then(|r| r.control_url.as_deref()))
     }
 
     pub fn snapshots(&self) -> HashMap<String, Snapshot> {
@@ -444,6 +481,44 @@ mod tests {
         assert_eq!((v.device_count, v.online_count), (1, 1));
         assert_eq!(v.snapshot_source.as_deref(), Some("api"));
         assert_eq!(store.snapshots()[&key].source, "api");
+    }
+
+    #[test]
+    fn control_server_is_learned_from_the_active_account_and_kept() {
+        let path = temp_path("control.json");
+        let _ = std::fs::remove_file(&path);
+        let store = AccountStore::load(Some(path.clone()));
+        let hs = Profile { id: "7".into(), nickname: "".into(), tailnet: "home".into(), account: "me@hs.example.com".into(), selected: true };
+        let ts = Profile { id: "8".into(), nickname: "".into(), tailnet: "example.com".into(), account: "me@example.com".into(), selected: false };
+
+        // Nothing observed yet: unknown, and the Tailscale shortcuts stay available.
+        let v = store.views(&[hs.clone(), ts.clone()]);
+        assert!(!v[0].control.known && v[0].admin_console.is_some() && v[0].live_view_blocked.is_none());
+
+        assert!(store.observe_control(&[hs.clone(), ts.clone()], "https://Headscale.example.com/").unwrap());
+        assert!(!store.observe_control(&[hs.clone(), ts.clone()], "https://headscale.example.com").unwrap(), "unchanged: no write");
+        let v = store.views(&[hs.clone(), ts.clone()]);
+        assert!(v[0].control.known && v[0].control.custom);
+        assert_eq!(v[0].control.host, "headscale.example.com");
+        assert!(v[0].admin_console.is_none(), "no login.tailscale.com shortcuts for a custom server");
+        assert!(v[0].live_view_blocked.as_deref().unwrap().contains("headscale.example.com"));
+        assert!(!v[1].control.known, "the other account is still unknown");
+
+        // Switching: the other account becomes active and reports Tailscale's default; the first keeps its server.
+        let (hs_off, ts_on) = (Profile { selected: false, ..hs.clone() }, Profile { selected: true, ..ts.clone() });
+        assert!(store.observe_control(&[hs_off.clone(), ts_on.clone()], "").unwrap());
+        let v = store.views(&[hs_off.clone(), ts_on.clone()]);
+        assert!(v[0].control.custom && v[1].control.known && !v[1].control.custom);
+        assert!(v[1].admin_console.is_some());
+        assert!(store.control_server(&account_key("home", "me@hs.example.com")).custom);
+
+        // Persisted, and forgotten with the account.
+        let again = AccountStore::load(Some(path.clone()));
+        assert!(again.views(std::slice::from_ref(&hs_off))[0].control.custom);
+        again.forget(&account_key("home", "me@hs.example.com")).unwrap();
+        assert!(!again.views(&[hs_off])[0].control.known);
+        assert!(!again.observe_control(&[], "https://x.example.com").unwrap(), "no active account: nothing recorded");
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

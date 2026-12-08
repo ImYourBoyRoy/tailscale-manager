@@ -417,7 +417,10 @@
     {#if live}
       {#if !live._stale}<button class="btn danger-outline sm" onclick={() => (forgetOpen = true)}><Trash2 size={14} /> Forget</button>{/if}
       <span class="spacer"></span>
-      <button class="btn sm" onclick={() => openUrl('https://login.tailscale.com/admin/machines')}><ExternalLink size={14} /> Admin console</button>
+      {#if tailnet.activeAccount?.admin_console}
+        {@const machines = tailnet.activeAccount.admin_console.machines}
+        <button class="btn sm" onclick={() => openUrl(machines)}><ExternalLink size={14} /> Admin console</button>
+      {/if}
       {#if live.Online && !live._stale}
         <button class="btn sm" onclick={() => ping(live)} disabled={pinging}><Gauge size={14} /> {pinging ? 'Pinging…' : 'Ping'}</button>
         <button class="btn sm" onclick={() => openSend(live)}><Send size={14} /> Send file</button>

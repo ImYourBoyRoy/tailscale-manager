@@ -12,6 +12,9 @@ import type {
   ApiCheck,
   AppUpdateState,
   ApiCredentialInput,
+  BugReport,
+  DnsQueryResult,
+  DnsStatus,
   LiveRefresh,
   AppSettings,
   AppSettingsView,
@@ -167,10 +170,15 @@ export async function switchAccount(id: string): Promise<string> {
   return 'switched (browser preview)';
 }
 
-/** Starts a browser sign-in for another account while keeping the current one signed in. Returns the sign-in URL. */
-export async function addAccount(): Promise<string> {
-  if (isTauri()) return invoke<string>('add_account');
-  return 'https://login.tailscale.com/a/example';
+/**
+ * Starts a browser sign-in for another account while keeping the current one signed in. Returns the
+ * sign-in URL. `loginServer` is an optional custom control server (Headscale and similar); Rust validates it.
+ */
+export async function addAccount(loginServer?: string): Promise<string> {
+  const server = loginServer?.trim() || null;
+  if (isTauri()) return invoke<string>('add_account', { loginServer: server });
+  if (server && !/^https:\/\/[a-z0-9.-]+(:\d+)?\/?$/i.test(server)) throw 'Browser preview: enter an https:// address such as https://headscale.example.com';
+  return server ? `${server.replace(/\/$/, '')}/register/mkey_example` : 'https://login.tailscale.com/a/example';
 }
 
 export async function cancelLogin(): Promise<void> {
@@ -352,4 +360,22 @@ export async function subscribeFileDrops(
 ): Promise<UnlistenFn | null> {
   if (!isTauri()) return null;
   return listen<{ paths: string[] }>('tauri://drag-drop', (event) => callback(event.payload.paths));
+}
+
+/** `tailscale dns status`, parsed in Rust (raw text when the client's format is not understood). */
+export async function fetchDnsStatus(): Promise<DnsStatus> {
+  if (isTauri()) return invoke<DnsStatus>('get_dns_status');
+  return (await mock()).mockDnsStatus();
+}
+
+/** One DNS lookup through Tailscale's resolver. Rust validates the name and the record type. */
+export async function dnsQuery(name: string, recordType?: string): Promise<DnsQueryResult> {
+  if (isTauri()) return invoke<DnsQueryResult>('dns_query', { name, recordType: recordType || null });
+  return (await mock()).mockDnsQuery(name, recordType ?? null);
+}
+
+/** `tailscale bugreport`: marks Tailscale's diagnostic logs and returns the ID to give to support. Call only after an explicit click. */
+export async function createBugReport(diagnose: boolean): Promise<BugReport> {
+  if (isTauri()) return invoke<BugReport>('create_bug_report', { diagnose });
+  return (await mock()).mockBugReport(diagnose);
 }

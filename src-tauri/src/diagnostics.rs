@@ -5,6 +5,7 @@
  * instead of raw CLI errors. Classification and assembly are pure and unit-tested; only `run` shells out.
  */
 
+use crate::control_server::admin_console;
 use crate::debug_logger::DebugLogger;
 use crate::mcp_server::ListenStatus;
 use crate::tailscale::{TailscaleCli, new_command};
@@ -93,6 +94,8 @@ pub struct Probe {
     /// `Ok(backend_state)` or the raw error text of `tailscale status`.
     pub status: Result<String, String>,
     pub operator: Option<String>,
+    /// The control server of the connected account (`ControlURL`), when it could be read.
+    pub control_url: Option<String>,
     pub current_user: String,
     pub mcp: ListenStatus,
     /// `Some(reason)` when the OS credential store cannot be used.
@@ -101,6 +104,7 @@ pub struct Probe {
 
 pub fn assemble(p: &Probe) -> Diagnostics {
     let mut checks = Vec::new();
+    let control = crate::control_server::describe(p.control_url.as_deref());
 
     // 1. CLI
     let cli_version = p.version.as_ref().ok().cloned();
@@ -149,8 +153,13 @@ pub fn assemble(p: &Probe) -> Diagnostics {
                 }
                 "NeedsMachineAuth" => {
                     let mut c = chk("login", "Connection", CheckState::Warn, "Waiting for an administrator to approve this device.");
-                    c.fix = Some("Approve it in the admin console (Machines).".into());
-                    c.link = Some("https://login.tailscale.com/admin/machines".into());
+                    if control.custom {
+                        // login.tailscale.com would be the wrong place: the device registered with another server.
+                        c.fix = Some(format!("Approve it with the tools of your control server ({}).", control.host));
+                    } else {
+                        c.fix = Some("Approve it in the admin console (Machines).".into());
+                        c.link = admin_console(&control).map(|a| a.machines);
+                    }
                     c
                 }
                 "Starting" => chk("login", "Connection", CheckState::Info, "Tailscale is starting up."),
@@ -183,6 +192,18 @@ pub fn assemble(p: &Probe) -> Diagnostics {
             c.detail = format!("{} ({})", c.detail, raw.trim().lines().next().unwrap_or(""));
             checks.push(c);
         }
+    }
+
+    // 3b. Control server (only worth a line when it is not Tailscale's own service)
+    if control.custom && p.status.is_ok() {
+        let mut c = chk(
+            "control",
+            "Control server",
+            CheckState::Info,
+            format!("This account is managed by {} (a control server other than Tailscale's, such as Headscale).", control.url),
+        );
+        c.fix = Some("Tailscale's admin console and the live view of other accounts do not apply to it; manage devices, routes and keys with your server's own tools.".into());
+        checks.push(c);
     }
 
     // 4. Operator (Linux only; elsewhere there is no equivalent)
@@ -245,13 +266,11 @@ pub async fn run(app: Option<&AppHandle>, logger: &DebugLogger, mcp: ListenStatu
     } else {
         Err("Failed to spawn the tailscale CLI".to_string())
     };
-    let operator = if status.is_ok() {
-        TailscaleCli::get_prefs(app, logger).await.ok().and_then(|p| p.operator_user)
-    } else {
-        None
-    };
+    let prefs = if status.is_ok() { TailscaleCli::get_prefs(app, logger).await.ok() } else { None };
+    let operator = prefs.as_ref().and_then(|p| p.operator_user.clone());
+    let control_url = prefs.and_then(|p| p.control_url);
     let current_user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
-    assemble(&Probe { cli_path, version, status, operator, current_user, mcp, keychain_error })
+    assemble(&Probe { cli_path, version, status, operator, control_url, current_user, mcp, keychain_error })
 }
 
 #[cfg(test)]
@@ -264,6 +283,7 @@ mod tests {
             version: version.map(String::from).map_err(String::from),
             status: status.map(String::from).map_err(String::from),
             operator: Some("alex".into()),
+            control_url: Some("https://controlplane.tailscale.com".into()),
             current_user: "alex".into(),
             mcp: ListenStatus { listening: true, error: None },
             keychain_error: None,
@@ -320,6 +340,22 @@ mod tests {
         assert!(down.checks.iter().find(|c| c.id == "daemon").unwrap().fix.is_some());
         let denied = assemble(&probe(Ok("1.104.7"), Err("Access denied: status access denied")));
         assert!(denied.checks.iter().find(|c| c.id == "daemon").unwrap().detail.contains("not allowed"));
+    }
+
+    #[test]
+    fn custom_control_server_is_named_and_never_links_to_the_tailscale_console() {
+        let mut p = probe(Ok("1.104.7"), Ok("NeedsMachineAuth"));
+        p.control_url = Some("https://hs.example.com".into());
+        let d = assemble(&p);
+        let control = d.checks.iter().find(|c| c.id == "control").expect("custom server gets a check");
+        assert_eq!(control.state, CheckState::Info);
+        assert!(control.detail.contains("https://hs.example.com") && control.fix.as_deref().unwrap().contains("admin console"));
+        let login = d.checks.iter().find(|c| c.id == "login").unwrap();
+        assert!(login.link.is_none() && login.fix.as_deref().unwrap().contains("hs.example.com"));
+        // Tailscale's own service: no extra check, and the admin link stays.
+        let d = assemble(&probe(Ok("1.104.7"), Ok("NeedsMachineAuth")));
+        assert!(d.checks.iter().all(|c| c.id != "control"));
+        assert_eq!(d.checks.iter().find(|c| c.id == "login").unwrap().link.as_deref(), Some("https://login.tailscale.com/admin/machines"));
     }
 
     #[test]

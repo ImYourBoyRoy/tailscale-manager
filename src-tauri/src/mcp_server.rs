@@ -408,6 +408,23 @@ fn tool_definitions() -> Value {
         tool("get_serve_status", "What this device is sharing with Tailscale Serve (tailnet only) and Funnel (public internet).", json!({}), &[], true),
         tool("suggest_exit_node", "Tailscale's own recommendation for the best exit node right now (empty if none).", json!({}), &[], true),
         tool(
+            "get_dns_status",
+            "This device's DNS setup (tailscale dns status): whether it uses Tailscale DNS, MagicDNS and its suffix, resolvers, split-DNS routes, fallback resolvers and search domains. If the client's output format is not understood the raw text is returned in 'raw'.",
+            json!({}),
+            &[],
+            true,
+        ),
+        tool(
+            "dns_query",
+            "Look up a name through Tailscale's DNS resolver (tailscale dns query): response code, resolvers used and answers. Read-only.",
+            json!({
+                "name": { "type": "string", "description": "Name to look up, e.g. laptop.tail1234.ts.net or example.com" },
+                "type": { "type": "string", "enum": ["A", "AAAA", "CNAME", "MX", "NS", "PTR", "SRV", "TXT"], "description": "Record type (default A)" }
+            }),
+            &["name"],
+            true,
+        ),
+        tool(
             "connect",
             "WRITE: bring Tailscale online (tailscale up).",
             json!({ "exit_node": { "type": "string" }, "ssh": { "type": "boolean" } }),
@@ -507,6 +524,16 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
         "suggest_exit_node" => TailscaleCli::suggest_exit_node(None, &state.logger)
             .await
             .map(|n| text_result(pretty(&json!({ "suggested_exit_node": n })))),
+        "get_dns_status" => TailscaleCli::dns_status(None, &state.logger)
+            .await
+            .map(|s| text_result(pretty(&s))),
+        "dns_query" => {
+            let name = required_str(args, "name")?;
+            let record_type = args.get("type").and_then(|v| v.as_str());
+            TailscaleCli::dns_query(name, record_type, None, &state.logger)
+                .await
+                .map(|r| text_result(pretty(&r)))
+        }
         "set_prefs" => {
             let intent = agent_tools::Intent::parse(args)?;
             let current = TailscaleCli::get_prefs(None, &state.logger).await?;
@@ -688,6 +715,11 @@ mod tests {
             assert_eq!(!read_only, described_as_write, "{} is inconsistent", t["name"]);
             assert_eq!(t["inputSchema"]["type"], "object");
         }
+        for name in ["get_dns_status", "dns_query"] {
+            let t = tools.iter().find(|t| t["name"] == name).unwrap_or_else(|| panic!("{name} is listed"));
+            assert_eq!(t["annotations"]["readOnlyHint"], true, "{name} only reads");
+        }
+        assert!(tools.iter().all(|t| t["name"] != "bugreport" && t["name"] != "create_bug_report"), "bug reports stay out of MCP");
         let write: Vec<&str> = tools
             .iter()
             .filter(|t| t["annotations"]["readOnlyHint"] == false)
@@ -711,6 +743,14 @@ mod tests {
         assert!(err.contains("Invalid whois target"), "{err}");
         let err = call_tool(&state, "ping", &json!({"target": "-c 1000000"})).await.unwrap_err();
         assert!(err.contains("Invalid ping target"), "{err}");
+        let err = call_tool(&state, "dns_query", &json!({})).await.unwrap_err();
+        assert!(err.contains("Missing required string argument 'name'"), "{err}");
+        let err = call_tool(&state, "dns_query", &json!({"name": "--json"})).await.unwrap_err();
+        assert!(err.contains("cannot start with"), "{err}");
+        let err = call_tool(&state, "dns_query", &json!({"name": "example.com; id"})).await.unwrap_err();
+        assert!(err.contains("letters, digits"), "{err}");
+        let err = call_tool(&state, "dns_query", &json!({"name": "example.com", "type": "--help"})).await.unwrap_err();
+        assert!(err.contains("Record type must be one of"), "{err}");
         let err = call_tool(&state, "nonsense", &json!({})).await.unwrap_err();
         assert!(err.contains("Unknown tool name"), "{err}");
     }

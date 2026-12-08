@@ -157,6 +157,9 @@ pub struct TailscaleUpOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase")]
 pub struct TailscalePrefs {
+    /// The control server this account uses (`https://controlplane.tailscale.com` unless a custom one was given at login).
+    #[serde(rename = "ControlURL")]
+    pub control_url: Option<String>,
     pub route_all: Option<bool>,
     #[serde(rename = "ExitNodeID")]
     pub exit_node_id: Option<String>,
@@ -251,6 +254,7 @@ pub fn is_read_only(args: &[&str]) -> bool {
     match args.first().copied() {
         Some("status" | "netcheck" | "version" | "ping" | "debug" | "exit-node" | "ip" | "whois") => true,
         Some("lock" | "serve" | "funnel") => args.get(1) == Some(&"status"),
+        Some("dns") => matches!(args.get(1), Some(&("status" | "query"))),
         Some("switch") => args.contains(&"--list"),
         _ => false,
     }
@@ -329,6 +333,16 @@ fn validate_charset(value: &str, what: &str, extra: &[char]) -> Result<(), Strin
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || extra.contains(&c));
     if ok { Ok(()) } else { Err(format!("Invalid {}", what)) }
+}
+
+/// Arguments for `tailscale login|up`. `login_server` must already be validated and normalised; it is
+/// passed as one `--login-server=<url>` argument, never through a shell.
+fn login_args(login_cmd: &str, login_server: Option<&str>) -> Vec<String> {
+    let mut args = vec![login_cmd.to_string()];
+    if let Some(url) = login_server {
+        args.push(format!("--login-server={}", url));
+    }
+    args
 }
 
 /// Renders a command line for logging with secrets (auth keys) masked.
@@ -577,15 +591,33 @@ impl TailscaleCli {
 
     /// Starts `tailscale <login_cmd>` (`up` or `login`) and returns the browser sign-in URL plus the
     /// still-running child. The CLI blocks until sign-in completes, so the caller keeps the child
-    /// alive (and may drop it to cancel: it is killed on drop).
+    /// alive (and may drop it to cancel: it is killed on drop). `login_server` is a validated custom
+    /// control server (see `control_server.rs`), or `None` for Tailscale's own service.
     async fn begin_login(
         login_cmd: &str,
+        login_server: Option<&str>,
         app: Option<&AppHandle>,
         logger: &DebugLogger,
     ) -> Result<(String, Option<Child>), String> {
-        let bin_path = Self::get_binary_path();
-        let mut child = new_command(&bin_path)
-            .arg(login_cmd)
+        let args = login_args(login_cmd, login_server);
+        Self::begin_login_with(&Self::get_binary_path(), login_cmd, &args, login_server, true, app, logger).await
+    }
+
+    /// The part of `begin_login` that spawns `bin_path` with `args` (a seam so tests can run a
+    /// stand-in script instead of the real client; `open` is false there so no browser is launched).
+    async fn begin_login_with(
+        bin_path: &str,
+        login_cmd: &str,
+        args: &[String],
+        login_server: Option<&str>,
+        open: bool,
+        app: Option<&AppHandle>,
+        logger: &DebugLogger,
+    ) -> Result<(String, Option<Child>), String> {
+        let login_cmd = login_cmd.to_string();
+        let allow_http = login_server.is_some_and(|s| s.starts_with("http://"));
+        let mut child = new_command(bin_path)
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -605,12 +637,9 @@ impl TailscaleCli {
                         if !line.trim().is_empty() {
                             last_line = line.trim().to_string();
                         }
-                        if let Some(idx) = line.find("https://") {
-                            let candidate = line[idx..].split_whitespace().next().unwrap_or("").to_string();
-                            if !candidate.is_empty() {
-                                found_url = Some(candidate);
-                                break;
-                            }
+                        if let Some(candidate) = crate::control_server::extract_sign_in_url(&line, allow_http) {
+                            found_url = Some(candidate);
+                            break;
                         }
                     }
                     _ => break,
@@ -619,7 +648,7 @@ impl TailscaleCli {
             // Keep draining stderr so the CLI never blocks on a full pipe while waiting for sign-in.
             let logger_bg = logger.clone();
             let app_bg = app.cloned();
-            let cmd_name = login_cmd.to_string();
+            let cmd_name = login_cmd.clone();
             tauri::async_runtime::spawn(async move {
                 while let Ok(Some(line)) = reader.next_line().await {
                     logger_bg.log(app_bg.as_ref(), LogLevel::Info, "TailscaleCLI", &format!("{} output: {}", cmd_name, line), None);
@@ -635,13 +664,28 @@ impl TailscaleCli {
             return Err(if last_line.is_empty() { format!("`tailscale {}` exited with {}", login_cmd, status) } else { last_line });
         }
 
-        let final_url = found_url.unwrap_or_else(|| "https://login.tailscale.com".to_string());
-        let _ = Self::open_browser(&final_url);
+        let final_url = match (found_url, login_server) {
+            (Some(url), _) => url,
+            // A custom server that printed no link: never fall back to Tailscale's own sign-in page.
+            (None, Some(server)) => {
+                return Err(format!(
+                    "{} did not give a sign-in link within 15 seconds. Check the address and that the server is reachable from this computer.",
+                    server
+                ));
+            }
+            (None, None) => "https://login.tailscale.com".to_string(),
+        };
+
+        // A link that points somewhere other than the server the user typed is shown but not opened for them.
+        let opens = open && login_server.is_none_or(|s| crate::control_server::sign_in_link_matches(s, &final_url));
+        if opens {
+            let _ = Self::open_browser(&final_url);
+        }
         logger.log(
             app,
             LogLevel::Info,
             "TailscaleCLI",
-            &format!("Sign-in URL ready & browser opened: {}", final_url),
+            &format!("Sign-in URL ready{}: {}", if opens { " & browser opened" } else { " (not opened automatically)" }, final_url),
             None,
         );
         Ok((final_url, Some(child)))
@@ -671,15 +715,26 @@ impl TailscaleCli {
             return Ok((url, None));
         }
 
-        Self::begin_login("up", app, logger).await
+        Self::begin_login("up", None, app, logger).await
     }
 
     /// Adds another account without signing out of the current one (`tailscale login` creates a new profile).
+    ///
+    /// `login_server` is an optional custom control server (Headscale and similar). It is validated
+    /// strictly here, before anything is started; Tailscale's own address is treated as "no custom server".
     pub async fn add_account(
+        login_server: Option<&str>,
         app: Option<&AppHandle>,
         logger: &DebugLogger,
     ) -> Result<(String, Option<Child>), String> {
-        Self::begin_login("login", app, logger).await
+        let server = match login_server.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => {
+                let url = crate::control_server::validate_login_server(raw)?;
+                (!crate::control_server::is_tailscale_hosted(&url)).then_some(url)
+            }
+            None => None,
+        };
+        Self::begin_login("login", server.as_deref(), app, logger).await
     }
 
     /// Lists accounts signed in on this device (`tailscale switch --list`).
@@ -708,7 +763,7 @@ impl TailscaleCli {
 
     /// Opens an https URL in the default browser (cross-platform via the opener plugin).
     pub fn open_browser(url: &str) -> Result<(), String> {
-        if !url.starts_with("https://") {
+        if !url.starts_with("https://") && !crate::control_server::is_loopback_http(url) {
             return Err("Only https:// URLs may be opened".to_string());
         }
         tauri_plugin_opener::open_url(url, None::<&str>).map_err(|e| e.to_string())
@@ -1046,6 +1101,95 @@ mod tests {
         assert!(!is_read_only(&["serve", "reset"]));
         assert!(!is_read_only(&["up"]));
         assert!(!is_read_only(&[]));
+    }
+
+    #[test]
+    fn dns_status_and_query_never_elevate_but_nothing_else_under_dns_is_read_only() {
+        assert!(is_read_only(&["dns", "status", "--json"]));
+        assert!(is_read_only(&["dns", "status"]));
+        assert!(is_read_only(&["dns", "query", "--json", "example.com", "AAAA"]));
+        assert!(!is_read_only(&["dns"]));
+        assert!(!is_read_only(&["dns", "set"]));
+    }
+
+    #[test]
+    fn login_server_is_one_argument_and_absent_by_default() {
+        assert_eq!(login_args("login", None), vec!["login"]);
+        assert_eq!(login_args("login", Some("https://hs.example.com:8443")), vec!["login", "--login-server=https://hs.example.com:8443"]);
+        assert_eq!(login_args("up", None), vec!["up"]);
+    }
+
+    #[tokio::test]
+    async fn add_account_refuses_bad_servers_before_starting_anything() {
+        let logger = DebugLogger::new(10);
+        for bad in ["http://hs.example.com", "https://user:pw@hs.example.com", "hs.example.com", "-x", "https://hs.example.com/a b"] {
+            let err = TailscaleCli::add_account(Some(bad), None, &logger).await.unwrap_err();
+            assert!(!err.is_empty(), "{bad}");
+        }
+        assert!(logger.get_logs().is_empty(), "no command was executed or logged");
+    }
+
+    /// Stand-in for the client: records its arguments, prints a sign-in link on stderr, then waits.
+    #[cfg(unix)]
+    fn write_login_shim(dir: &std::path::Path, link_line: &str) -> (String, std::path::PathBuf) {
+        let args_file = dir.join("args.txt");
+        let script = dir.join("shim.sh");
+        let body = format!(
+            "for a in \"$@\"; do printf '%s\\n' \"$a\"; done > '{}'\n{}\nsleep 20\n",
+            args_file.display(),
+            link_line
+        );
+        std::fs::write(&script, body).unwrap();
+        (script.display().to_string(), args_file)
+    }
+
+    #[cfg(unix)]
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("tailscale-manager-test-{}-{}", std::process::id(), name));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn custom_server_login_passes_the_flag_and_returns_the_servers_link() {
+        let dir = temp_dir("login-ok");
+        let (script, args_file) = write_login_shim(&dir, "echo 'To authenticate, visit:' >&2; echo '  https://hs.example.com/register/mkey_test' >&2");
+        let server = "https://hs.example.com";
+        let args = [vec![script], login_args("login", Some(server))].concat();
+        let (url, child) = TailscaleCli::begin_login_with("/bin/sh", "login", &args, Some(server), false, None, &DebugLogger::new(20)).await.unwrap();
+        assert_eq!(url, "https://hs.example.com/register/mkey_test");
+        assert!(child.is_some());
+        drop(child);
+        let seen = std::fs::read_to_string(&args_file).unwrap();
+        assert_eq!(seen, "login\n--login-server=https://hs.example.com\n");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn custom_server_that_prints_no_link_never_falls_back_to_tailscales_page() {
+        let dir = temp_dir("login-nolink");
+        let (script, _) = write_login_shim(&dir, "echo 'connecting...' >&2; exec 2>&-");
+        let args = [vec![script], login_args("login", Some("https://hs.example.com"))].concat();
+        let err = TailscaleCli::begin_login_with("/bin/sh", "login", &args, Some("https://hs.example.com"), false, None, &DebugLogger::new(20))
+            .await
+            .unwrap_err();
+        assert!(err.contains("hs.example.com") && !err.contains("login.tailscale.com"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn loopback_dev_server_may_use_plain_http() {
+        let dir = temp_dir("login-http");
+        let (script, _) = write_login_shim(&dir, "echo 'visit http://127.0.0.1:8080/register/abc' >&2");
+        let server = "http://127.0.0.1:8080";
+        let args = [vec![script], login_args("login", Some(server))].concat();
+        let (url, _child) = TailscaleCli::begin_login_with("/bin/sh", "login", &args, Some(server), false, None, &DebugLogger::new(20)).await.unwrap();
+        assert_eq!(url, "http://127.0.0.1:8080/register/abc");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

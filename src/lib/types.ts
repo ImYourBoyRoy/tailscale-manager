@@ -100,6 +100,8 @@ export interface DerpRegion {
 }
 
 export interface TailscalePrefs {
+  /** The control server of the connected account. */
+  ControlURL?: string;
   RouteAll?: boolean;
   ExitNodeID?: string;
   ExitNodeIP?: string;
@@ -323,6 +325,12 @@ export interface AccountView {
   api_enabled: boolean;
   /** Where the stored snapshot came from. */
   snapshot_source: 'local' | 'api' | null;
+  /** Which control server this account signs in to. */
+  control: ControlServer;
+  /** Admin-console shortcuts; null for a custom control server. */
+  admin_console: AdminConsole | null;
+  /** Why the Tailscale API live view does not apply (custom control server); null when it does. */
+  live_view_blocked: string | null;
 }
 
 export interface SnapshotPeer {
@@ -379,4 +387,66 @@ export interface LogEntry {
   source: string;
   message: string;
   details?: string;
+}
+
+// ---- Control server (control_server.rs): Tailscale's own service or a custom one such as Headscale ----
+export interface ControlServer {
+  /** False when it could not be determined yet. */
+  known: boolean;
+  /** A server other than Tailscale's own service. */
+  custom: boolean;
+  url: string;
+  host: string;
+}
+
+/** Tailscale admin-console shortcuts, decided in Rust (absent for a custom control server). */
+export interface AdminConsole {
+  machines: string;
+  acls: string;
+  dns: string;
+  keys: string;
+}
+
+// ---- DNS tools (dns.rs) ----
+export interface DnsSplitRoute {
+  domain: string;
+  resolvers: string[];
+}
+
+export interface DnsStatus {
+  /** "json" or "text" when understood; "raw" when only `raw` is meaningful. */
+  source: 'json' | 'text' | 'raw';
+  tailscale_dns: boolean | null;
+  magic_dns: boolean | null;
+  magic_dns_suffix: string | null;
+  self_dns_name: string | null;
+  resolvers: string[];
+  split_routes: DnsSplitRoute[];
+  fallback_resolvers: string[];
+  search_domains: string[];
+  raw: string;
+}
+
+export interface DnsAnswer {
+  name: string;
+  ttl: number | null;
+  record_type: string;
+  body: string;
+}
+
+export interface DnsQueryResult {
+  source: 'json' | 'text' | 'raw';
+  name: string;
+  query_type: string;
+  response_code: string;
+  ok: boolean;
+  resolvers: string[];
+  answers: DnsAnswer[];
+  raw: string;
+}
+
+// ---- Bug report (bugreport.rs) ----
+export interface BugReport {
+  id: string;
+  diagnose: boolean;
 }
