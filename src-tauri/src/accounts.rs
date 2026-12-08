@@ -14,6 +14,7 @@
  * of the user's own tailnets; it never holds keys, tokens or passwords.
  */
 
+use crate::admin_logic::AdminSettings;
 use crate::mcp_server::write_private_file;
 use crate::tailscale::{TailscalePeer, TailscaleStatus};
 use parking_lot::Mutex;
@@ -110,6 +111,9 @@ struct AccountRecord {
     /// A control-plane API credential is stored in the OS keychain for this account (never the secret itself).
     #[serde(default)]
     api_enabled: bool,
+    /// Admin layer: whether an admin credential exists and which capabilities are on (flags only).
+    #[serde(default)]
+    admin: AdminSettings,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -308,6 +312,31 @@ impl AccountStore {
         data.version = 1;
         data.accounts.entry(key.to_string()).or_default().api_enabled = on;
         self.persist(&data)
+    }
+
+    /// Admin-layer flags of one account (all off when nothing is stored).
+    pub fn admin_settings(&self, key: &str) -> AdminSettings {
+        self.data.lock().accounts.get(key).map(|r| r.admin.normalized()).unwrap_or_default()
+    }
+
+    /// Stores the admin-layer flags of one account (normalised: no capability without a credential
+    /// and "read"). Flags only; the credential itself is in the OS keychain.
+    pub fn set_admin_settings(&self, key: &str, settings: AdminSettings) -> Result<AdminSettings, String> {
+        let settings = settings.normalized();
+        let mut data = self.data.lock();
+        data.version = 1;
+        data.accounts.entry(key.to_string()).or_default().admin = settings;
+        self.persist(&data)?;
+        Ok(settings)
+    }
+
+    /// Every account with admin flags that say a credential exists, and those flags.
+    pub fn admin_accounts(&self) -> Vec<(String, AdminSettings)> {
+        let data = self.data.lock();
+        let mut v: Vec<(String, AdminSettings)> =
+            data.accounts.iter().filter(|(_, r)| r.admin.credential).map(|(k, r)| (k.clone(), r.admin.normalized())).collect();
+        v.sort_by(|a, b| a.0.cmp(&b.0));
+        v
     }
 
     /// Stores a device list read through the API as the account's snapshot.

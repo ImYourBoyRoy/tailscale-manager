@@ -11,6 +11,8 @@
  *    `Host` header must be a loopback name:port (blocks DNS rebinding). No CORS headers are emitted.
  */
 
+use crate::admin::AgentAdmin;
+use crate::admin_logic;
 use crate::agent_tools;
 use crate::debug_logger::{DebugLogger, LogLevel};
 use crate::tailscale::{TailscaleCli, TailscaleUpOptions};
@@ -49,6 +51,8 @@ pub struct McpState {
     pub logger: DebugLogger,
     token: Arc<String>,
     listen: Arc<parking_lot::Mutex<ListenStatus>>,
+    /// The agent-facing admin layer (absent when it cannot be set up, e.g. no app data folder).
+    admin: Option<AgentAdmin>,
 }
 
 impl McpState {
@@ -58,7 +62,14 @@ impl McpState {
             logger,
             token: Arc::new(token),
             listen: Arc::new(parking_lot::Mutex::new(ListenStatus::default())),
+            admin: None,
         }
+    }
+
+    /// Attaches the admin layer (what an agent may do through the Tailscale API; see `admin.rs`).
+    pub fn with_admin(mut self, admin: AgentAdmin) -> Self {
+        self.admin = Some(admin);
+        self
     }
 
     pub fn listen_status(&self) -> ListenStatus {
@@ -443,7 +454,58 @@ fn tool_definitions() -> Value {
             &[],
             false,
         ),
+        tool(
+            "list_admin_devices",
+            "Devices of a tailnet read through the Tailscale API with the admin credential a person saved in the app: per device its tags, whether it is authorized, and its ADVERTISED versus APPROVED subnet routes and exit-node offer. Works for any signed-in account, connected or not. Needs 'read' turned on for that account (app: Accounts, Admin access).",
+            json!({ "account": admin_account_property() }),
+            &[],
+            true,
+        ),
+        tool(
+            "get_policy",
+            "The tailnet's policy file (access controls) as text with comments kept, plus its ETag. Read through the Tailscale API; needs 'read' turned on for the account.",
+            json!({ "account": admin_account_property() }),
+            &[],
+            true,
+        ),
+        tool(
+            "validate_policy",
+            "Ask Tailscale whether a policy file is valid and its tests pass, without changing anything. Needs 'read' turned on for the account.",
+            json!({ "policy": admin_policy_property(), "account": admin_account_property() }),
+            &["policy"],
+            true,
+        ),
+        tool(
+            "approve_routes",
+            "WRITE: approve subnet routes or an exit-node offer that a device currently advertises. Only routes the device advertises are accepted (anything else is refused), approvals already in place are kept, nothing is ever revoked. Needs 'approve routes' turned on for the account.",
+            json!({
+                "device": { "type": "string", "description": "Host name, MagicDNS name, Tailscale address or node id" },
+                "routes": { "type": "array", "items": { "type": "string" }, "description": "CIDR ranges the device advertises, e.g. [\"192.168.1.0/24\"]; 0.0.0.0/0 and ::/0 are the exit-node routes" },
+                "account": admin_account_property()
+            }),
+            &["device", "routes"],
+            false,
+        ),
+        tool(
+            "propose_policy",
+            "WRITE: file a policy change as PENDING. Tailscale validates it and a diff against the current policy is stored, but it is NOT applied: a person must review and approve it in the app window. There is no tool that applies a policy. Needs 'propose policy changes' turned on for the account.",
+            json!({
+                "policy": admin_policy_property(),
+                "note": { "type": "string", "description": "Why, shown to the person who reviews it" },
+                "account": admin_account_property()
+            }),
+            &["policy"],
+            false,
+        ),
     ])
+}
+
+fn admin_account_property() -> Value {
+    json!({ "type": "string", "description": "Which account: its login name, tailnet name or account key (see list_accounts). Optional when only one account has this turned on." })
+}
+
+fn admin_policy_property() -> Value {
+    json!({ "type": "string", "description": "The complete policy file (HuJSON or JSON text). Comments are kept when text is sent." })
 }
 
 fn text_result(text: String) -> Value {
@@ -560,8 +622,50 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
                 .await
                 .map(text_result)
         }
+        "list_admin_devices" => {
+            let out = admin_of(state)?.list_devices(optional_str(args, "account")).await?;
+            Ok(text_result(pretty(&out)))
+        }
+        "get_policy" => {
+            let out = admin_of(state)?.get_policy(optional_str(args, "account")).await?;
+            Ok(text_result(pretty(&out)))
+        }
+        "validate_policy" => {
+            let policy = admin_logic::policy_from_arg(args.get("policy").ok_or("Missing required argument 'policy'")?)?;
+            let out = admin_of(state)?.validate_policy(optional_str(args, "account"), &policy).await?;
+            Ok(text_result(pretty(&out)))
+        }
+        "approve_routes" => {
+            let device = required_str(args, "device")?;
+            let routes: Vec<String> = args
+                .get("routes")
+                .and_then(|v| v.as_array())
+                .ok_or("Missing required argument 'routes' (a list of CIDR strings)")?
+                .iter()
+                .map(|v| v.as_str().map(str::to_string).ok_or("'routes' must be a list of strings such as \"192.168.1.0/24\""))
+                .collect::<Result<_, _>>()?;
+            let out = admin_of(state)?.approve_routes(optional_str(args, "account"), device, &routes).await?;
+            Ok(text_result(pretty(&out)))
+        }
+        "propose_policy" => {
+            let policy = admin_logic::policy_from_arg(args.get("policy").ok_or("Missing required argument 'policy'")?)?;
+            let note = optional_str(args, "note").unwrap_or("");
+            let out = admin_of(state)?.propose_policy(optional_str(args, "account"), &policy, note).await?;
+            Ok(text_result(pretty(&out)))
+        }
         _ => Err(format!("Unknown tool name: {}", name)),
     }
+}
+
+fn optional_str<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key).and_then(|v| v.as_str())
+}
+
+fn admin_of(state: &McpState) -> Result<&AgentAdmin, String> {
+    state
+        .admin
+        .as_ref()
+        .ok_or_else(|| "Admin access is not available in this mode (the app data folder could not be located).".to_string())
 }
 
 fn ok_response(id: Value, result: Value) -> JsonRpcResponse {
@@ -693,7 +797,7 @@ mod tests {
             .filter(|t| t["annotations"]["readOnlyHint"] == false)
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(write, vec!["connect", "disconnect", "switch_account", "set_exit_node", "set_prefs"]);
+        assert_eq!(write, vec!["connect", "disconnect", "switch_account", "set_exit_node", "set_prefs", "approve_routes", "propose_policy"]);
     }
 
     #[tokio::test]
@@ -713,6 +817,41 @@ mod tests {
         assert!(err.contains("Invalid ping target"), "{err}");
         let err = call_tool(&state, "nonsense", &json!({})).await.unwrap_err();
         assert!(err.contains("Unknown tool name"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn admin_tools_refuse_bad_arguments_and_missing_admin_layer() {
+        let state = McpState::new(DebugLogger::new(10), None);
+        for (tool, args) in [
+            ("list_admin_devices", json!({})),
+            ("get_policy", json!({})),
+            ("validate_policy", json!({"policy": "{}"})),
+            ("approve_routes", json!({"device": "r", "routes": ["10.0.0.0/24"]})),
+            ("propose_policy", json!({"policy": "{}"})),
+        ] {
+            let err = call_tool(&state, tool, &args).await.unwrap_err();
+            assert!(err.contains("not available in this mode"), "{tool}: {err}");
+        }
+        let err = call_tool(&state, "approve_routes", &json!({"routes": []})).await.unwrap_err();
+        assert!(err.contains("'device'"), "{err}");
+        let err = call_tool(&state, "approve_routes", &json!({"device": "r"})).await.unwrap_err();
+        assert!(err.contains("'routes'"), "{err}");
+        let err = call_tool(&state, "approve_routes", &json!({"device": "r", "routes": [5]})).await.unwrap_err();
+        assert!(err.contains("list of strings"), "{err}");
+        let err = call_tool(&state, "propose_policy", &json!({})).await.unwrap_err();
+        assert!(err.contains("'policy'"), "{err}");
+        let err = call_tool(&state, "validate_policy", &json!({"policy": 5})).await.unwrap_err();
+        assert!(err.contains("full policy file"), "{err}");
+        // There is no tool that applies a policy or manages devices or keys.
+        for name in ["apply_policy", "set_policy", "delete_device", "expire_device", "authorize_device", "create_auth_key", "set_device_tags"] {
+            let err = call_tool(&state, name, &json!({})).await.unwrap_err();
+            assert!(err.contains("Unknown tool name"), "{name}: {err}");
+        }
+        let defs = tool_definitions();
+        let names: Vec<&str> = defs.as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        for banned in ["apply_policy", "set_policy", "delete_device", "expire_device", "authorize_device", "create_auth_key", "set_device_tags"] {
+            assert!(!names.contains(&banned), "{banned} must not be offered");
+        }
     }
 
     #[tokio::test]

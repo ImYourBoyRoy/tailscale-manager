@@ -8,6 +8,9 @@
 #![deny(clippy::all, warnings)]
 
 mod accounts;
+mod admin;
+mod admin_logic;
+mod admin_store;
 mod agent_tools;
 mod app_update;
 mod commands;
@@ -15,6 +18,8 @@ mod credentials;
 mod debug_logger;
 mod diagnostics;
 mod events;
+#[cfg(test)]
+mod fake_http;
 mod insights;
 mod localapi;
 mod mcp_server;
@@ -23,6 +28,7 @@ mod settings;
 mod tailscale;
 mod tailscale_update;
 mod tray;
+mod tsadmin;
 mod tsapi;
 
 use debug_logger::{DebugLogger, LogLevel};
@@ -41,7 +47,12 @@ pub struct AppState {
 pub fn run_mcp_stdio() -> std::io::Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async {
-        let state = McpState::new(DebugLogger::new(200), None);
+        let logger = DebugLogger::new(200);
+        // The admin layer needs the app data folder and the keychain; without them the tools say so.
+        let mut state = McpState::new(logger.clone(), None);
+        if let Ok(hub) = admin::AdminHub::headless(logger) {
+            state = state.with_admin(admin::AgentAdmin::new(std::sync::Arc::new(hub)));
+        }
         let stdin = tokio::io::BufReader::new(tokio::io::stdin());
         mcp_server::run_stdio(&state, stdin, tokio::io::stdout()).await
     })
@@ -108,6 +119,24 @@ pub fn run() {
             commands::set_account_api,
             commands::remove_account_api,
             commands::refresh_live_accounts,
+            commands::get_admin_settings,
+            commands::set_admin_credential,
+            commands::remove_admin_credential,
+            commands::set_admin_capabilities,
+            commands::check_admin_access,
+            commands::admin_list_devices,
+            commands::admin_approve_routes,
+            commands::admin_get_policy,
+            commands::admin_validate_policy,
+            commands::admin_get_pending,
+            commands::admin_pending_accounts,
+            commands::admin_reject_pending,
+            commands::admin_apply_pending,
+            commands::admin_authorize_device,
+            commands::admin_expire_device,
+            commands::admin_delete_device,
+            commands::admin_set_device_tags,
+            commands::admin_create_auth_key,
             commands::get_app_settings,
             commands::set_app_settings,
             commands::test_notification,
@@ -139,7 +168,26 @@ pub fn run() {
             handle.manage(updates.clone());
 
             // MCP server (loopback, token-protected). A taken port is surfaced in the setup check, not fatal.
-            let mcp_state = McpState::new(state.logger.clone(), handle.path().app_config_dir().ok());
+            let mut mcp_state = McpState::new(state.logger.clone(), handle.path().app_config_dir().ok());
+
+            // Admin layer (Tailscale API with a separate admin credential, opt-in per account). The
+            // window gets the full hub; MCP gets only the agent-safe wrapper.
+            let api_state = handle.state::<commands::ApiState>();
+            let admin_hub = match (api_state.api.clone(), handle.path().app_data_dir()) {
+                (Ok(api), Ok(dir)) => {
+                    let accounts = handle.state::<accounts::AccountStore>().inner().clone();
+                    let hub = std::sync::Arc::new(admin::AdminHub::new(api, api_state.creds.clone(), accounts, dir, state.logger.clone()));
+                    let (app, logger) = (handle.clone(), state.logger.clone());
+                    hub.set_notifier(std::sync::Arc::new(move |title: &str, body: &str| {
+                        monitor::deliver(&app, &logger, &events::Notice { title: title.to_string(), body: body.to_string() });
+                        let _ = tauri::Emitter::emit(&app, "admin-pending", ());
+                    }));
+                    mcp_state = mcp_state.with_admin(admin::AgentAdmin::new(hub.clone()));
+                    Some(hub)
+                }
+                _ => None,
+            };
+            handle.manage(commands::AdminState(admin_hub));
             handle.manage(mcp_state.clone());
             McpServer::start(mcp_state, MCP_PORT);
 

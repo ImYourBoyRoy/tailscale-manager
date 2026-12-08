@@ -503,7 +503,7 @@ pub fn error_for_status(status: u16, retry_after: Option<&str>) -> ApiError {
     }
 }
 
-fn map_reqwest_error(e: &reqwest::Error) -> ApiError {
+pub(crate) fn map_reqwest_error(e: &reqwest::Error) -> ApiError {
     if e.is_timeout() {
         ApiError::Timeout
     } else if e.is_builder() {
@@ -626,12 +626,17 @@ impl TsApi {
             .map_err(String::from)
     }
 
+    /// The shared HTTP client (no redirects, fixed timeouts), for the admin layer in `tsadmin.rs`.
+    pub(crate) fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
     /// Forgets cached OAuth access tokens (call when a credential is replaced or deleted).
     pub async fn clear_token_cache(&self) {
         self.tokens.lock().await.clear();
     }
 
-    fn url(&self, segments: &[&str]) -> Result<Url, ApiError> {
+    pub(crate) fn url(&self, segments: &[&str]) -> Result<Url, ApiError> {
         let mut url = self.base.clone();
         url.path_segments_mut()
             .map_err(|_| ApiError::Config("The Tailscale API address is invalid.".into()))?
@@ -677,7 +682,7 @@ impl TsApi {
     }
 
     /// The bearer token for a credential: the API key itself, or a (cached) OAuth access token.
-    async fn access_token(
+    pub(crate) async fn access_token(
         &self,
         credential: &Credential,
         force_refresh: bool,
@@ -756,7 +761,7 @@ impl TsApi {
 }
 
 /// Reads status, `Retry-After` and the (size-capped) body.
-async fn read_response(
+pub(crate) async fn read_response(
     mut response: reqwest::Response,
 ) -> Result<(StatusCode, Option<String>, Vec<u8>), ApiError> {
     let status = response.status();
