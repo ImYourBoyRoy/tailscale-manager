@@ -979,6 +979,12 @@ impl TailscaleCli {
         Ok(parse_ping(&raw))
     }
 
+    /// `tailscale whois --json` for a tailnet IP, `ip:port` or name: which device and user it belongs to.
+    pub async fn whois(target: &str, app: Option<&AppHandle>, logger: &DebugLogger) -> Result<String, String> {
+        validate_target(target, "whois target")?;
+        Self::run_cmd(&["whois", "--json", target], app, logger).await
+    }
+
     pub async fn forget_peer(target: &str, app: Option<&AppHandle>, logger: &DebugLogger) -> Result<String, String> {
         validate_target(target, "peer")?;
         Self::run_cmd(&["forget", target], app, logger).await

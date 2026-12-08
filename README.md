@@ -123,7 +123,7 @@ The MCP server can reconfigure your VPN, so it is locked down:
 - `window.open` is not used; links open through an https-only command.
 - **Credentials**: the optional live-view credential lives only in the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service), is sent only to `https://api.tailscale.com` in an `Authorization` header or the OAuth token request, and is never logged or written to a file. Passwords are never handled: sign-in happens in your browser.
 
-Anyone holding the token can use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`), so treat it like a password.
+Anyone holding the token can use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`), so treat it like a password.
 
 ### Connect Claude Code
 
@@ -139,7 +139,12 @@ Or let the client start the server itself, with no token and no window (Linux an
 claude mcp add tailscale -- tailscale-manager --mcp-stdio
 ```
 
-Tools: `get_status`, `list_peers`, `list_accounts`, `run_netcheck`, `get_logs` (read-only) and `connect`, `disconnect`, `switch_account`, `set_exit_node`.
+Tools (the list comes from the server itself, so the AI agents page always matches it):
+
+- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
+- Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node` and `set_prefs`.
+
+`set_prefs` changes only a short allow-list on this device: `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes` (the complete list of ranges to advertise; `[]` clears them, and an existing exit-node offer is kept). SSH, the web client, the hostname and update settings are not available to agents. Ranges are validated first (for example `192.168.1.5/24` is refused with the correct network address), the settings are read back afterwards, and anything that did not stick is reported. Offered routes and exit-node status still have to be approved in the Tailscale admin console; the app cannot do that (yet).
 
 ## Development
 

@@ -11,6 +11,7 @@
  *    `Host` header must be a loopback name:port (blocks DNS rebinding). No CORS headers are emitted.
  */
 
+use crate::agent_tools;
 use crate::debug_logger::{DebugLogger, LogLevel};
 use crate::tailscale::{TailscaleCli, TailscaleUpOptions};
 use axum::{
@@ -354,70 +355,94 @@ async fn handle_jsonrpc(State(state): State<McpState>, Json(req): Json<JsonRpcRe
 // JSON-RPC dispatch (shared by the HTTP endpoint and the in-app tool tester)
 // ---------------------------------------------------------------------------
 
+/// One tool entry. `read_only` becomes the standard MCP `readOnlyHint`, which the in-app tester also
+/// uses to mark write tools, so the list lives here and nowhere else.
+fn tool(name: &str, description: &str, properties: Value, required: &[&str], read_only: bool) -> Value {
+    let mut schema = json!({ "type": "object", "properties": properties });
+    if !required.is_empty() {
+        schema["required"] = json!(required);
+    }
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": schema,
+        "annotations": { "readOnlyHint": read_only }
+    })
+}
+
 fn tool_definitions() -> Value {
     json!([
-        {
-            "name": "get_status",
-            "description": "Get current Tailscale status, local IPs, active tailnet, and account details",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "list_peers",
-            "description": "List all devices in the Tailnet with online status, IPs, OS, and key expiry",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "run_netcheck",
-            "description": "Perform network latency and DERP relay diagnostic check",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "get_logs",
-            "description": "Retrieve recent debug and query logs from the manager",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }
-            }
-        },
-        {
-            "name": "list_accounts",
-            "description": "List the Tailscale accounts signed in on this device (id, tailnet, login, which one is active)",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "connect",
-            "description": "WRITE: bring Tailscale online (tailscale up).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "exit_node": { "type": "string" },
-                    "ssh": { "type": "boolean" }
-                }
-            }
-        },
-        {
-            "name": "disconnect",
-            "description": "WRITE: disconnect Tailscale (tailscale down).",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "switch_account",
-            "description": "WRITE: switch the active Tailscale account (id from list_accounts, or login / tailnet name). Only one account is connected at a time.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "account": { "type": "string" } },
-                "required": ["account"]
-            }
-        },
-        {
-            "name": "set_exit_node",
-            "description": "WRITE: route traffic through an exit node (IP or name); pass an empty string to clear.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "exit_node": { "type": "string" } },
-                "required": ["exit_node"]
-            }
-        }
+        tool("get_status", "Get current Tailscale status, local IPs, active tailnet, and account details", json!({}), &[], true),
+        tool("list_peers", "List all devices in the Tailnet with online status, IPs, OS, and key expiry", json!({}), &[], true),
+        tool("run_netcheck", "Perform network latency and DERP relay diagnostic check", json!({}), &[], true),
+        tool("get_logs", "Retrieve recent debug and query logs from the manager", json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }), &[], true),
+        tool("list_accounts", "List the Tailscale accounts signed in on this device (id, tailnet, login, which one is active)", json!({}), &[], true),
+        tool(
+            "get_prefs",
+            "Read this device's Tailscale settings: accept subnet routes, DNS, advertised subnet routes and exit-node offer, exit node, LAN access, shields up, SSH, web client.",
+            json!({}),
+            &[],
+            true,
+        ),
+        tool(
+            "list_routes",
+            "Subnet routes and exit nodes from this device's point of view: what it advertises, whether it accepts routes, and which peers route subnets or offer an exit node.",
+            json!({}),
+            &[],
+            true,
+        ),
+        tool(
+            "whois",
+            "Which device and user owns a tailnet IP address, `ip:port` or name (tailscale whois).",
+            json!({ "target": { "type": "string", "description": "A Tailscale IP such as 100.64.0.5, an ip:port, or a device name" } }),
+            &["target"],
+            true,
+        ),
+        tool(
+            "ping",
+            "Ping a device over Tailscale: latency and whether the path is direct or through a relay.",
+            json!({ "target": { "type": "string", "description": "A Tailscale IP or device name" } }),
+            &["target"],
+            true,
+        ),
+        tool("get_serve_status", "What this device is sharing with Tailscale Serve (tailnet only) and Funnel (public internet).", json!({}), &[], true),
+        tool("suggest_exit_node", "Tailscale's own recommendation for the best exit node right now (empty if none).", json!({}), &[], true),
+        tool(
+            "connect",
+            "WRITE: bring Tailscale online (tailscale up).",
+            json!({ "exit_node": { "type": "string" }, "ssh": { "type": "boolean" } }),
+            &[],
+            false,
+        ),
+        tool("disconnect", "WRITE: disconnect Tailscale (tailscale down).", json!({}), &[], false),
+        tool(
+            "switch_account",
+            "WRITE: switch the active Tailscale account (id from list_accounts, or login / tailnet name). Only one account is connected at a time.",
+            json!({ "account": { "type": "string" } }),
+            &["account"],
+            false,
+        ),
+        tool(
+            "set_exit_node",
+            "WRITE: route traffic through an exit node (IP or name); pass an empty string to clear.",
+            json!({ "exit_node": { "type": "string" } }),
+            &["exit_node"],
+            false,
+        ),
+        tool(
+            "set_prefs",
+            "WRITE: change this device's settings. Allowed: accept_routes, accept_dns, advertise_exit_node, exit_node_allow_lan_access, shields_up (booleans) and subnet_routes (the complete list of CIDR ranges to advertise; [] clears). Offered routes and exit-node status still need approval in the admin console. Other settings (SSH, hostname, updates) are changed in the app. The result reads the settings back and lists anything that did not apply.",
+            json!({
+                "accept_routes": { "type": "boolean" },
+                "accept_dns": { "type": "boolean" },
+                "advertise_exit_node": { "type": "boolean" },
+                "exit_node_allow_lan_access": { "type": "boolean" },
+                "shields_up": { "type": "boolean" },
+                "subnet_routes": { "type": "array", "items": { "type": "string" }, "description": "e.g. [\"192.168.122.0/24\"]" }
+            }),
+            &[],
+            false,
+        ),
     ])
 }
 
@@ -427,6 +452,12 @@ fn text_result(text: String) -> Value {
 
 fn pretty<T: Serialize + ?Sized>(v: &T) -> String {
     serde_json::to_string_pretty(v).unwrap_or_default()
+}
+
+fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| format!("Missing required string argument '{key}'"))
 }
 
 async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, String> {
@@ -449,6 +480,49 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
             let logs = state.logger.get_logs();
             let start = logs.len().saturating_sub(limit);
             Ok(text_result(pretty(&logs[start..])))
+        }
+        "get_prefs" => TailscaleCli::get_prefs(None, &state.logger)
+            .await
+            .map(|p| text_result(pretty(&agent_tools::prefs_view(&p)))),
+        "list_routes" => {
+            let status = TailscaleCli::get_status(None, &state.logger).await?;
+            let prefs = TailscaleCli::get_prefs(None, &state.logger).await?;
+            Ok(text_result(pretty(&agent_tools::routes_view(&status, &prefs))))
+        }
+        "whois" => {
+            let target = required_str(args, "target")?;
+            TailscaleCli::whois(target, None, &state.logger).await.map(text_result)
+        }
+        "ping" => {
+            let target = required_str(args, "target")?;
+            TailscaleCli::ping_peer(target, None, &state.logger)
+                .await
+                .map(|p| text_result(pretty(&p)))
+        }
+        "get_serve_status" => {
+            let serve = TailscaleCli::serve_status(None, &state.logger).await.unwrap_or_else(|e| format!("unavailable: {e}"));
+            let funnel = TailscaleCli::funnel_status(None, &state.logger).await.unwrap_or_else(|e| format!("unavailable: {e}"));
+            Ok(text_result(pretty(&json!({ "serve": serve.trim(), "funnel": funnel.trim() }))))
+        }
+        "suggest_exit_node" => TailscaleCli::suggest_exit_node(None, &state.logger)
+            .await
+            .map(|n| text_result(pretty(&json!({ "suggested_exit_node": n })))),
+        "set_prefs" => {
+            let intent = agent_tools::Intent::parse(args)?;
+            let current = TailscaleCli::get_prefs(None, &state.logger).await?;
+            TailscaleCli::set(agent_tools::set_options(&intent, &current), None, &state.logger).await?;
+            let after = TailscaleCli::get_prefs(None, &state.logger).await?;
+            let warnings = agent_tools::mismatches(&intent, &after);
+            let mut notes: Vec<&str> = Vec::new();
+            if intent.needs_admin_approval() {
+                notes.push("Offered subnet routes and exit-node status take effect only after approval in the admin console.");
+            }
+            Ok(text_result(pretty(&json!({
+                "applied": intent.touched(),
+                "warnings": warnings,
+                "notes": notes,
+                "prefs": agent_tools::prefs_view(&after),
+            }))))
         }
         "connect" => {
             let exit_node = args
@@ -597,6 +671,48 @@ mod tests {
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"abc", b"abcd"));
         assert!(!constant_time_eq(b"", b"x"));
+    }
+
+    #[test]
+    fn tool_list_is_unique_annotated_and_marks_writes() {
+        let defs = tool_definitions();
+        let tools = defs.as_array().unwrap();
+        let mut names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+        let count = names.len();
+        names.sort();
+        names.dedup();
+        assert_eq!(names.len(), count, "duplicate tool names");
+        for t in tools {
+            let read_only = t["annotations"]["readOnlyHint"].as_bool().expect("every tool says whether it is read-only");
+            let described_as_write = t["description"].as_str().unwrap().starts_with("WRITE:");
+            assert_eq!(!read_only, described_as_write, "{} is inconsistent", t["name"]);
+            assert_eq!(t["inputSchema"]["type"], "object");
+        }
+        let write: Vec<&str> = tools
+            .iter()
+            .filter(|t| t["annotations"]["readOnlyHint"] == false)
+            .map(|t| t["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(write, vec!["connect", "disconnect", "switch_account", "set_exit_node", "set_prefs"]);
+    }
+
+    #[tokio::test]
+    async fn bad_arguments_are_refused_before_any_cli_call() {
+        let state = McpState::new(DebugLogger::new(10), None);
+        let err = call_tool(&state, "set_prefs", &json!({"ssh": true})).await.unwrap_err();
+        assert!(err.contains("cannot be changed through the agent interface"), "{err}");
+        let err = call_tool(&state, "set_prefs", &json!({})).await.unwrap_err();
+        assert!(err.contains("Nothing to change"), "{err}");
+        let err = call_tool(&state, "set_prefs", &json!({"subnet_routes": ["192.168.1.5/24"]})).await.unwrap_err();
+        assert!(err.contains("192.168.1.0/24"), "{err}");
+        let err = call_tool(&state, "whois", &json!({})).await.unwrap_err();
+        assert!(err.contains("Missing required string argument 'target'"), "{err}");
+        let err = call_tool(&state, "whois", &json!({"target": "--help"})).await.unwrap_err();
+        assert!(err.contains("Invalid whois target"), "{err}");
+        let err = call_tool(&state, "ping", &json!({"target": "-c 1000000"})).await.unwrap_err();
+        assert!(err.contains("Invalid ping target"), "{err}");
+        let err = call_tool(&state, "nonsense", &json!({})).await.unwrap_err();
+        assert!(err.contains("Unknown tool name"), "{err}");
     }
 
     #[tokio::test]

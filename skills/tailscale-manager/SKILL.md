@@ -38,7 +38,7 @@ curl -s http://127.0.0.1:46382/mcp \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_status","arguments":{}}}'
 ```
 
-Tools: `get_status`, `list_peers`, `list_accounts`, `run_netcheck`, `get_logs` (read-only); `connect`, `disconnect`, `switch_account`, `set_exit_node` (change state). Only one account is connected at a time.
+Tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs` (read-only); `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs` (change state; `set_prefs` accepts only `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes`). Only one account is connected at a time. Offered subnet routes and exit-node status need approval in the Tailscale admin console.
 
 ## IPC commands (Tauri)
 

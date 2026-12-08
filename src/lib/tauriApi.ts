@@ -21,6 +21,7 @@ import type {
   DerpRegion,
   LogEntry,
   McpInfo,
+  McpTool,
   NetcheckResult,
   PingResult,
   TailscaleSetOptions,
@@ -313,6 +314,12 @@ export async function getMcpInfo(): Promise<McpInfo> {
 export async function mcpLocalCall(method: string, params?: unknown): Promise<unknown> {
   if (isTauri()) return invoke<unknown>('mcp_local_call', { method, params });
   return { note: 'The MCP tool tester needs the desktop app.' };
+}
+
+/** The tools the MCP server offers, straight from the Rust side so the page never keeps its own copy. */
+export async function listMcpTools(): Promise<McpTool[]> {
+  if (isTauri()) return (await invoke<{ tools: McpTool[] }>('mcp_local_call', { method: 'tools/list' })).tools;
+  return (await mock()).mockMcpTools();
 }
 
 export async function getDebugLogs(): Promise<LogEntry[]> {

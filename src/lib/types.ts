@@ -202,6 +202,14 @@ export interface AppUpdateState {
   releases_url: string;
 }
 
+/** A tool as listed by the MCP server (`tools/list`); Rust owns this list. */
+export interface McpTool {
+  name: string;
+  description: string;
+  inputSchema?: { properties?: Record<string, { type?: string }>; required?: string[] };
+  annotations?: { readOnlyHint?: boolean };
+}
+
 export interface McpInfo {
   endpoint: string;
   port: number;

@@ -13,6 +13,7 @@ import type {
   Diagnostics,
   InstallInfo,
   Insights,
+  McpTool,
   PathKind,
   StatusBundle,
   UpdatePhase,
@@ -457,3 +458,18 @@ export const mockInstallAppUpdate = async () => {
 };
 export const mockSkipAppUpdate = (version: string) => pushAppUpdate({ skipped: appUpdate.release?.version === version });
 export const mockDismissAppUpdateNotice = () => pushAppUpdate({ just_updated: null });
+
+/** Browser-preview stand-in for the MCP server's `tools/list` (the desktop app asks Rust). */
+export function mockMcpTools(): McpTool[] {
+  const read = { readOnlyHint: true };
+  const write = { readOnlyHint: false };
+  return [
+    { name: 'get_status', description: 'Get current Tailscale status, local IPs, active tailnet, and account details', annotations: read },
+    { name: 'list_peers', description: 'List all devices in the Tailnet with online status, IPs, OS, and key expiry', annotations: read },
+    { name: 'get_prefs', description: "Read this device's Tailscale settings. More detail in the desktop app.", annotations: read },
+    { name: 'list_routes', description: 'Subnet routes and exit nodes from this device\'s point of view.', annotations: read },
+    { name: 'whois', description: 'Which device and user owns a tailnet IP address.', inputSchema: { properties: { target: { type: 'string' } }, required: ['target'] }, annotations: read },
+    { name: 'switch_account', description: 'WRITE: switch the active Tailscale account. Only one account is connected at a time.', inputSchema: { properties: { account: { type: 'string' } }, required: ['account'] }, annotations: write },
+    { name: 'set_prefs', description: "WRITE: change this device's settings (routes, DNS, exit-node offer).", annotations: write }
+  ];
+}

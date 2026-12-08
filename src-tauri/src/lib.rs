@@ -8,6 +8,7 @@
 #![deny(clippy::all, warnings)]
 
 mod accounts;
+mod agent_tools;
 mod app_update;
 mod commands;
 mod credentials;

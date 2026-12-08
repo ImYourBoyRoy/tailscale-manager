@@ -192,8 +192,10 @@ grep -A2 '#\[tauri::command\]' src-tauri/src/commands.rs | grep -E 'fn [a-z_]+'
 - stdio: `tailscale-manager --mcp-stdio` serves the same JSON-RPC methods over stdin/stdout, one
   message per line, with no window and no token (the parent process owns the pipes). On a Windows
   release build, which has no console, use the HTTP endpoint instead.
-- Read-only tools: `get_status`, `list_peers`, `list_accounts`, `run_netcheck`, `get_logs`.
-- Write tools: `connect`, `disconnect`, `switch_account`, `set_exit_node`.
+- Read-only tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
+- Write tools: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`.
+- `tools/list` is the single source of the tool list. Every entry carries the standard `annotations.readOnlyHint`; the AI agents page reads it instead of keeping its own copy.
+- `agent_tools.rs` holds the pure rules (no I/O): which settings `set_prefs` may change (an allow-list), CIDR validation, merging requested subnet routes with an existing exit-node offer (`--advertise-routes` replaces the whole list), the read-back comparison, and the presentation of preferences and routes. `mcp_server.rs` only runs the CLI calls around them.
 
 ## Events
 

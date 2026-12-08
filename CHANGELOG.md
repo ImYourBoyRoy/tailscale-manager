@@ -7,7 +7,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
-Nothing yet. Changes after 1.0.0 are listed here until the next release.
+### Added
+
+- **More for AI agents** over MCP: `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status` and `suggest_exit_node` (read-only), and `set_prefs` (changes `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes` on this device). Subnet ranges are validated, an existing exit-node offer is kept, and the result reads the settings back and reports anything that did not apply. SSH, the web client, the hostname and update settings are deliberately not available to agents.
+
+### Changed
+
+- The AI agents page now reads its tool list from the MCP server instead of keeping its own copy.
 
 ## [1.0.0] - 2026-12-06
 

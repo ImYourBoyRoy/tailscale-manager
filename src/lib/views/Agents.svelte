@@ -2,22 +2,28 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Play, Eye, EyeOff } from '@lucide/svelte';
-  import { errorMessage, getMcpInfo, mcpLocalCall } from '../tauriApi';
-  import type { McpInfo } from '../types';
+  import { errorMessage, getMcpInfo, listMcpTools, mcpLocalCall } from '../tauriApi';
+  import type { McpInfo, McpTool } from '../types';
   import CopyButton from '../ui/CopyButton.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
 
-  const TOOLS = [
-    { name: 'get_status', write: false, desc: 'Connection state, addresses, tailnet and account' },
-    { name: 'list_peers', write: false, desc: 'Every device with online state, IPs, OS and key expiry' },
-    { name: 'run_netcheck', write: false, desc: 'NAT, UDP and DERP relay latency diagnostics' },
-    { name: 'get_logs', write: false, desc: 'Recent manager and CLI activity (auth keys are masked)' },
-    { name: 'list_accounts', write: false, desc: 'Accounts signed in on this device and which is active' },
-    { name: 'connect', write: true, desc: 'Bring Tailscale online' },
-    { name: 'disconnect', write: true, desc: 'Take Tailscale offline' },
-    { name: 'switch_account', write: true, desc: 'Switch the active account (one is connected at a time)' },
-    { name: 'set_exit_node', write: true, desc: 'Route traffic through an exit node, or clear it' }
-  ];
+  /** The server's own tool list (Rust owns it). */
+  let tools = $state<McpTool[]>([]);
+  const isWrite = (t: McpTool) => t.annotations?.readOnlyHint === false;
+  /** First sentence, without the WRITE: marker (the badge says it). */
+  const summary = (t: McpTool) => (t.description.replace(/^WRITE:\s*/, '').split(/\.\s/)[0] ?? '').replace(/\.$/, '');
+
+  /** Starting arguments for the tester: required fields filled with an empty value of the right type. */
+  function exampleArgs(t: McpTool | undefined): string {
+    if (!t) return '{}';
+    if (t.name === 'get_logs') return '{ "limit": 50 }';
+    if (t.name === 'set_prefs') return '{ "accept_routes": true }';
+    const props = t.inputSchema?.properties ?? {};
+    const sample = Object.fromEntries(
+      (t.inputSchema?.required ?? []).map((k) => [k, props[k]?.type === 'boolean' ? false : props[k]?.type === 'array' ? [] : ''])
+    );
+    return JSON.stringify(sample);
+  }
 
   let info = $state<McpInfo | null>(null);
   let reveal = $state(false);
@@ -27,10 +33,17 @@
   let running = $state(false);
   let snippetTab = $state<'claude' | 'stdio' | 'json' | 'curl'>('claude');
 
-  onMount(async () => (info = await getMcpInfo()));
+  onMount(async () => {
+    info = await getMcpInfo();
+    try {
+      tools = await listMcpTools();
+    } catch (e) {
+      output = errorMessage(e);
+    }
+  });
 
   $effect(() => {
-    args = tool === 'set_exit_node' ? '{ "exit_node": "" }' : tool === 'get_logs' ? '{ "limit": 50 }' : '{}';
+    args = exampleArgs(tools.find((t) => t.name === tool));
   });
 
   const endpoint = $derived(info?.endpoint ?? 'http://127.0.0.1:46382/mcp');
@@ -104,11 +117,11 @@
       <div class="table-wrap">
         <table class="table">
           <tbody>
-            {#each TOOLS as t (t.name)}
+            {#each tools as t (t.name)}
               <tr>
                 <td class="nowrap"><span class="mono">{t.name}</span></td>
-                <td class="muted">{t.desc}</td>
-                <td>{#if t.write}<span class="badge warn">Changes state</span>{:else}<span class="badge">Read-only</span>{/if}</td>
+                <td class="muted">{summary(t)}</td>
+                <td>{#if isWrite(t)}<span class="badge warn">Changes state</span>{:else}<span class="badge">Read-only</span>{/if}</td>
               </tr>
             {/each}
           </tbody>
@@ -122,7 +135,7 @@
         <div class="field">
           <label for="tool">Tool</label>
           <select id="tool" class="select form-input" bind:value={tool}>
-            {#each TOOLS as t (t.name)}<option value={t.name}>{t.name}{t.write ? ' (changes state)' : ''}</option>{/each}
+            {#each tools as t (t.name)}<option value={t.name}>{t.name}{isWrite(t) ? ' (changes state)' : ''}</option>{/each}
           </select>
         </div>
         <div class="field">
