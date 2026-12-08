@@ -1096,7 +1096,8 @@ mod tests {
             assert!(!mcp.contains(forbidden), "mcp_server.rs must not reference {forbidden}");
         }
         // AgentAdmin itself exposes exactly the agent-safe methods.
-        let me = include_str!("admin.rs");
+        // Normalise line endings: a Windows checkout may have CRLF.
+        let me = include_str!("admin.rs").replace("\r\n", "\n");
         let start = me.find("impl AgentAdmin {").unwrap();
         let end = me[start..].find("\n}\n").unwrap() + start;
         let methods: Vec<&str> = me[start..end].lines().filter_map(|l| l.trim().strip_prefix("pub async fn ")).filter_map(|l| l.split('(').next()).collect();
