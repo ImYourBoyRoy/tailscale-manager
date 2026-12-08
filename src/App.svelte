@@ -18,6 +18,8 @@
   import Accounts from './lib/views/Accounts.svelte';
   import Updates from './lib/views/Updates.svelte';
   import Agents from './lib/views/Agents.svelte';
+  import Policy from './lib/views/Policy.svelte';
+  import { admin } from './lib/state/admin.svelte';
 
   const THEMES = [
     ['system', 'System theme', SunMoon],
@@ -81,6 +83,7 @@
               {#if item.id === 'devices' && tailnet.peers.length}<span class="count">{tailnet.online.length}</span>{/if}
             {/if}
             {#if item.id === 'updates' && tailnet.updateAttention}<span class="attention" role="img" aria-label="An update is waiting"></span>{/if}
+            {#if item.id === 'policy' && admin.pending.length}<span class="attention" role="img" aria-label="A policy change is waiting for approval"></span>{/if}
           </button>
         </li>
       {/each}
@@ -134,6 +137,7 @@
       {:else if tailnet.view === 'account'}<Accounts />
       {:else if tailnet.view === 'updates'}<Updates />
       {:else if tailnet.view === 'agents'}<Agents />
+      {:else if tailnet.view === 'policy'}<Policy />
       {/if}
     </main>
 

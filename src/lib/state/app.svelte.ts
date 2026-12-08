@@ -48,12 +48,13 @@ export type ViewId =
   | 'network'
   | 'account'
   | 'updates'
-  | 'agents';
+  | 'agents'
+  | 'policy';
 
 export type ThemeChoice = 'system' | 'light' | 'dark';
 export type PeerPath = 'direct' | 'relay' | 'idle' | 'offline';
 
-const VIEWS: ViewId[] = ['overview', 'devices', 'exitnodes', 'settings', 'network', 'account', 'updates', 'agents'];
+const VIEWS: ViewId[] = ['overview', 'devices', 'exitnodes', 'settings', 'network', 'account', 'updates', 'agents', 'policy'];
 
 function load(key: string): string | null {
   try {

@@ -380,3 +380,126 @@ export interface LogEntry {
   message: string;
   details?: string;
 }
+
+// ---- Admin layer (managing a tailnet through the Tailscale API; see src-tauri/src/admin.rs) ----
+
+/** Per-account admin flags. Flags only: the credential itself is in the OS keychain. */
+export interface AdminSettings {
+  credential: boolean;
+  read: boolean;
+  approve_routes: boolean;
+  propose_policy: boolean;
+  devices: boolean;
+}
+
+export type AdminCapability = 'read' | 'approve_routes' | 'propose_policy' | 'devices';
+
+/** The OAuth scopes a capability needs, as listed by Rust. */
+export interface ScopeRow {
+  capability: AdminCapability;
+  scopes: string[];
+}
+
+export interface ScopeCheck {
+  capability: string;
+  scope: string;
+  /** true = works, false = does not, null = cannot be tested without making a change. */
+  ok: boolean | null;
+  message: string;
+}
+
+export interface AdminCheck {
+  kind: 'api_key' | 'oauth_client';
+  device_count: number | null;
+  granted_scopes: string[] | null;
+  checks: ScopeCheck[];
+}
+
+export interface AdminDevice {
+  node_id: string;
+  name: string;
+  hostname: string;
+  addresses: string[];
+  os: string;
+  user: string;
+  tags: string[];
+  authorized: boolean;
+  online: boolean;
+  key_expiry_disabled: boolean;
+  key_expires: string | null;
+  advertised_routes: string[];
+  enabled_routes: string[];
+  pending_routes: string[];
+  exit_node: 'none' | 'pending' | 'approved';
+}
+
+export interface AdminDevices {
+  account: string;
+  devices: AdminDevice[];
+}
+
+export interface RouteApproval {
+  account: string;
+  device: string;
+  approved_now: string[];
+  already_approved: string[];
+  advertised_routes: string[];
+  enabled_routes: string[];
+  message: string;
+}
+
+export interface PolicyView {
+  account: string;
+  etag: string;
+  policy: string;
+}
+
+export interface PolicyValidationView {
+  account: string;
+  valid: boolean;
+  problems: string[];
+}
+
+export interface DiffLine {
+  op: 'add' | 'del' | 'ctx' | 'gap';
+  text: string;
+}
+
+export interface PolicyDiff {
+  lines: DiffLine[];
+  added: number;
+  removed: number;
+}
+
+export interface PendingPolicy {
+  id: string;
+  account_key: string;
+  proposed_at: number;
+  note: string;
+  policy: string;
+  base_etag: string;
+  diff: PolicyDiff;
+  /** true = the policy changed since the proposal; null = could not be checked. */
+  stale: boolean | null;
+}
+
+export interface ApplyResult {
+  backup: string;
+  new_etag: string | null;
+}
+
+export interface AuthKeyRequest {
+  expiry_days: number;
+  reusable: boolean;
+  ephemeral: boolean;
+  preauthorized: boolean;
+  tags: string[];
+  description: string;
+}
+
+/** Shown once, never stored by the web layer. */
+export interface AuthKeyCreated {
+  key: string;
+  id: string;
+  expires: string | null;
+}
