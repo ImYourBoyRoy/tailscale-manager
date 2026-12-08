@@ -256,6 +256,16 @@ pub fn is_read_only(args: &[&str]) -> bool {
     }
 }
 
+/// Serve and Funnel changes never go through the elevation fallback: a missing operator permission
+/// is reported with the fix instead of raising a password prompt for a command that can publish services.
+pub fn never_elevates(args: &[&str]) -> bool {
+    matches!(args.first().copied(), Some("serve" | "funnel"))
+}
+
+/// A stand-in `tailscale` for tests (a script in a temp directory). Tests only.
+#[cfg(test)]
+pub(crate) static TEST_CLI: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+
 /// A wedged CLI must not stall the poller forever.
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const CLI_TIMEOUT_FILES: Duration = Duration::from_secs(120);
@@ -348,6 +358,10 @@ fn redact_args(args: &[&str]) -> String {
 impl TailscaleCli {
     /// Discovers binary path dynamically for Linux, macOS, or Windows
     pub fn get_binary_path() -> String {
+        #[cfg(test)]
+        if let Some(p) = TEST_CLI.lock().clone() {
+            return p;
+        }
         #[cfg(target_os = "windows")]
         {
             let paths = [
@@ -559,7 +573,7 @@ impl TailscaleCli {
 
         // Fallback to OS-Dynamic elevation if permission is denied (never for read-only calls)
         if let Err(ref err_msg) = primary_result {
-            if !is_read_only(args) && (err_msg.contains("Access denied") || err_msg.contains("write access denied") || err_msg.contains("profiles access denied") || err_msg.contains("checkprefs access denied") || err_msg.contains("sudo")) {
+            if !is_read_only(args) && !never_elevates(args) && (err_msg.contains("Access denied") || err_msg.contains("write access denied") || err_msg.contains("profiles access denied") || err_msg.contains("checkprefs access denied") || err_msg.contains("sudo")) {
                 return Self::run_cmd_elevated(args, app, logger).await;
             } else {
                 logger.log(
@@ -1044,6 +1058,9 @@ mod tests {
         assert!(!is_read_only(&["switch", "remove", "5708"]));
         assert!(!is_read_only(&["set", "--ssh=true"]));
         assert!(!is_read_only(&["serve", "reset"]));
+        assert!(never_elevates(&["serve", "--yes", "--bg", "--https=443", "http://127.0.0.1:3000"]));
+        assert!(never_elevates(&["funnel", "--yes", "--bg", "--https=443", "http://127.0.0.1:3000"]));
+        assert!(!never_elevates(&["set", "--ssh=true"]));
         assert!(!is_read_only(&["up"]));
         assert!(!is_read_only(&[]));
     }

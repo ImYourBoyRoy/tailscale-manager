@@ -878,3 +878,21 @@ dialog.palette {
   color: var(--text-3);
   border-top: 1px solid var(--border);
 }
+
+/* ---------- Sharing page (Sharing.svelte) ---------- */
+/* form fields side by side, wrapping on narrow windows */
+.form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+/* explicit acknowledgement before a risky action: a switch plus the sentence it agrees to */
+.ack {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+}

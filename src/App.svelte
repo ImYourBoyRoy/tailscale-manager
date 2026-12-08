@@ -18,6 +18,7 @@
   import Accounts from './lib/views/Accounts.svelte';
   import Updates from './lib/views/Updates.svelte';
   import Agents from './lib/views/Agents.svelte';
+  import Sharing from './lib/views/Sharing.svelte';
 
   const THEMES = [
     ['system', 'System theme', SunMoon],
@@ -134,6 +135,7 @@
       {:else if tailnet.view === 'account'}<Accounts />
       {:else if tailnet.view === 'updates'}<Updates />
       {:else if tailnet.view === 'agents'}<Agents />
+      {:else if tailnet.view === 'sharing'}<Sharing />
       {/if}
     </main>
 

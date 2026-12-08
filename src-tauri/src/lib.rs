@@ -19,6 +19,7 @@ mod insights;
 mod localapi;
 mod mcp_server;
 mod monitor;
+mod serve;
 mod settings;
 mod tailscale;
 mod tailscale_update;
@@ -124,6 +125,11 @@ pub fn run() {
             commands::clear_debug_logs,
             commands::get_mcp_info,
             commands::mcp_local_call,
+            commands::serve_get,
+            commands::serve_add,
+            commands::serve_remove,
+            commands::serve_reset,
+            commands::serve_set_funnel,
         ])
         .setup(|app| {
             let handle = app.handle();

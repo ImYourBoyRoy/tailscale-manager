@@ -24,6 +24,9 @@ import type {
   McpTool,
   NetcheckResult,
   PingResult,
+  ServeAddRequest,
+  ServeEntryRef,
+  ServeView,
   TailscaleSetOptions,
   TailscalePrefs,
   TailscaleStatus,
@@ -352,4 +355,35 @@ export async function subscribeFileDrops(
 ): Promise<UnlistenFn | null> {
   if (!isTauri()) return null;
   return listen<{ paths: string[] }>('tauri://drag-drop', (event) => callback(event.payload.paths));
+}
+
+// ----- Sharing (Tailscale Serve / Funnel). Rust validates and decides; these only forward. -----
+
+/** What this device shares now. */
+export async function serveGet(): Promise<ServeView> {
+  if (isTauri()) return invoke<ServeView>('serve_get');
+  return (await mock()).mockServeGet();
+}
+
+/** Shares a local service on the tailnet only. */
+export async function serveAdd(request: ServeAddRequest): Promise<ServeView> {
+  if (isTauri()) return invoke<ServeView>('serve_add', { request });
+  return (await mock()).mockServeAdd(request);
+}
+
+export async function serveRemove(entry: ServeEntryRef): Promise<ServeView> {
+  if (isTauri()) return invoke<ServeView>('serve_remove', { entry });
+  return (await mock()).mockServeRemove(entry);
+}
+
+/** Stops sharing everything (Serve and Funnel). */
+export async function serveReset(): Promise<ServeView> {
+  if (isTauri()) return invoke<ServeView>('serve_reset');
+  return (await mock()).mockServeReset();
+}
+
+/** Turns public internet access (Funnel) on or off. Enabling passes back the exact public URL the user confirmed. */
+export async function serveSetFunnel(entry: ServeEntryRef, enable: boolean, confirmUrl: string | null): Promise<ServeView> {
+  if (isTauri()) return invoke<ServeView>('serve_set_funnel', { entry, enable, confirmUrl });
+  return (await mock()).mockServeSetFunnel(entry, enable, confirmUrl);
 }
