@@ -1,6 +1,6 @@
 [package]
 name = "tailscale-manager"
-version = "1.1.0"
+version = "1.1.1"
 description = "Cross-platform desktop GUI and MCP control hub for Tailscale"
 authors = ["Roy Dawson IV <22266453+ImYourBoyRoy@users.noreply.github.com>"]
 edition = "2024"
