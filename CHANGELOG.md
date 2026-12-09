@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- **Linux AppImage: the window showed only a Close button.** The AppImage carries its own copy of GTK, whose default titlebar layout is Close only, while desktops such as Ubuntu's set minimize and maximize through an override the bundle cannot see. The app now reads the layout the desktop really uses (the host's `gsettings`) and applies it, only when running from an AppImage. `.deb` and `.rpm` installs were not affected.
+
 ## [1.1.0] - 2026-12-08
 
 A large feature release. Everything below was tested with unit tests, fixtures and stand-in servers

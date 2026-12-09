@@ -299,3 +299,7 @@ Nothing in this section has been run against the real Tailscale API; the code is
 4. Also record: OS and version, desktop environment, `tailscale version`, how you installed the app, and what the **official** Tailscale client shows for the same thing.
 5. **Redact** before sharing: tailnet names and MagicDNS suffixes, device names, emails, IP addresses, auth keys (`--auth-key=` is already masked; check anyway), sign-in URLs, and the MCP token. Replace values consistently (for example `device-a`, `100.64.0.x`) so the log stays readable.
 6. Open an issue with the bug report template, paste the redacted log in the log field, and attach redacted screenshots. For a suspected vulnerability, do not post a public issue; follow [SECURITY.md](../SECURITY.md).
+
+## Linux AppImage window buttons
+
+- [ ] Launch the AppImage on a desktop whose titlebar normally shows minimize, maximize and close (Ubuntu, for example). Expected: all three buttons, in the desktop's usual positions. The Debug console shows "Titlebar buttons follow the desktop: ...". Verified only by log line so far (the applied layout was confirmed with a debug build with `APPIMAGE` set); the visible buttons were not yet seen in a real AppImage.

@@ -38,6 +38,8 @@ mod tray;
 mod tray_menu;
 mod tsadmin;
 mod tsapi;
+#[cfg(target_os = "linux")]
+mod window_buttons;
 
 use debug_logger::{DebugLogger, LogLevel};
 use mcp_server::{MCP_PORT, McpServer, McpState};
@@ -177,6 +179,12 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle();
             let state = handle.state::<AppState>();
+
+            // AppImage on Linux: use the desktop's real titlebar buttons (minimize, maximize), not the bundled default.
+            #[cfg(target_os = "linux")]
+            if let Some(layout) = window_buttons::apply_if_appimage() {
+                state.logger.log(Some(handle), debug_logger::LogLevel::Info, "Window", &format!("Titlebar buttons follow the desktop: {}", layout), None);
+            }
 
             // Persistent, Rust-owned state.
             handle.manage(accounts::AccountStore::load(handle.path().app_data_dir().ok().map(|d| d.join("accounts.json"))));

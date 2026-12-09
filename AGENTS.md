@@ -38,8 +38,9 @@ This repository contains Tailscale Manager, an unofficial cross-platform (Linux,
 
 Run native Tauri compile, Clippy, and test gates on the sibling Remote_Build
 server using its remote-project-build skill and a reviewed project task
-template. No Tailscale Manager adapter is verified as of 2026-11-29, so do not
-guess a generic task or upload the checkout until its upload list is reviewed.
+template. The live Remote_Build MCP project list checked 2026-12-08 contains no
+Tailscale Manager project, so do not guess a generic task or upload the checkout
+until its upload list is reviewed.
 The repository has uncommitted source and a project Git root; check the exact
 upload file list before transfer.
 

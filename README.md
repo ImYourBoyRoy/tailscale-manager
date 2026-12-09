@@ -105,9 +105,10 @@ On Linux the directories are `~/.config` and `~/.local/share`. Removing the app 
 ### Build from source
 
 Maintainer native builds should run on the sibling Remote_Build server through
-a reviewed Tailscale Manager task template. No project adapter is verified
-yet, so do not upload the checkout or use a guessed remote task. The commands
-below are a manual developer fallback, not a routine build loop. Keep the
+a reviewed Tailscale Manager task template. The live Remote_Build MCP project
+list checked 2026-12-08 contains no Tailscale Manager project, so do not upload
+the checkout or use a guessed remote task. The commands below are a manual
+developer fallback, not a routine build loop. Keep the
 exact project cache warm across ordinary changes; request a cold build only
 after toolchain/lockfile changes, a cache fault, the configured cache
 threshold, or for release acceptance. Preserve release bundles and the local

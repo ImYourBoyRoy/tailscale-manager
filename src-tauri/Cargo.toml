@@ -45,6 +45,10 @@ zbus-secret-service-keyring-store = { version = "^1.0.1", features = ["rt-async-
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
 tauri-plugin-updater = "^2.14.1"
 
+# Linux AppImage: apply the desktop's titlebar button layout (src/window_buttons.rs). Same gtk crate Tauri already uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+
 [dev-dependencies]
 tauri = { version = "^2.13.0", features = ["test"] }
 

@@ -4185,6 +4185,7 @@ dependencies = [
  "axum",
  "chrono",
  "getrandom 0.4.3",
+ "gtk",
  "keyring-core",
  "parking_lot 0.13.0",
  "reqwest",
