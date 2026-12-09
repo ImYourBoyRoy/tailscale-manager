@@ -1,7 +1,7 @@
 <!-- ./src/App.svelte -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { ChevronsLeft, ChevronsRight, CircleAlert, Moon, Power, Sun, SunMoon, Terminal } from '@lucide/svelte';
+  import { ChevronsLeft, ChevronsRight, CircleAlert, Info, Moon, Power, Sun, SunMoon, Terminal } from '@lucide/svelte';
   import { NAV } from './lib/nav';
   import { tailnet } from './lib/state/app.svelte';
   import { ctxMenu } from './lib/state/contextmenu.svelte';
@@ -10,6 +10,7 @@
   import { runDeviceAction } from './lib/deviceActions';
   import AccountSwitcher from './lib/ui/AccountSwitcher.svelte';
   import BrandMark from './lib/ui/BrandMark.svelte';
+  import AboutDialog from './lib/ui/AboutDialog.svelte';
   import CommandPalette from './lib/ui/CommandPalette.svelte';
   import ContextMenu from './lib/ui/ContextMenu.svelte';
   import CopyButton from './lib/ui/CopyButton.svelte';
@@ -133,6 +134,9 @@
     </ul>
 
     <div class="side-foot">
+      <button type="button" class="nav-item" aria-label="About Tailscale Manager" title="About, GitHub and website" onclick={() => (tailnet.aboutOpen = true)}>
+        <Info size={17} />{#if !tailnet.sidebarCollapsed}<span>About</span>{/if}
+      </button>
       <button type="button" class="nav-item" aria-pressed={tailnet.debugOpen} aria-label="Toggle debug console" title="Debug console (Ctrl+`)" onclick={() => (tailnet.debugOpen = !tailnet.debugOpen)}>
         <Terminal size={17} />{#if !tailnet.sidebarCollapsed}<span>Debug console</span>{/if}
       </button>
@@ -191,6 +195,7 @@
 
 {#if tailnet.paletteOpen}<CommandPalette />{/if}
 <ContextMenu />
+<AboutDialog />
 <Toasts />
 
 <svelte:window oncontextmenu={onContext} />

@@ -1012,3 +1012,26 @@ dialog.palette {
   flex: 1;
   min-width: 0;
 }
+
+/* ---------- About dialog (ui/AboutDialog.svelte) ---------- */
+.about {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+}
+.about p {
+  margin: 0;
+}
+.about-links {
+  display: grid;
+  gap: 8px;
+  margin: 16px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.about-links .btn {
+  justify-content: flex-start;
+  width: 100%;
+  min-height: 44px;
+  text-align: left;
+}

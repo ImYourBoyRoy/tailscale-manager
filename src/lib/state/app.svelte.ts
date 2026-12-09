@@ -117,6 +117,7 @@ class TailnetStore {
   sidebarCollapsed = $state(false);
   debugOpen = $state(false);
   paletteOpen = $state(false);
+  aboutOpen = $state(false);
 
   // ----- derived -----
   state = $derived(this.status?.BackendState ?? 'Unknown');

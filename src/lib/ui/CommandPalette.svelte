@@ -24,6 +24,7 @@
     const list: Cmd[] = NAV.map((n, i) => ({ id: `go:${n.id}`, label: `Go to ${n.label}`, hint: `Ctrl+${i + 1}`, run: () => tailnet.go(n.id) }));
     list.push({ id: 'toggle', label: tailnet.running ? 'Disconnect Tailscale' : 'Connect Tailscale', run: () => tailnet.toggleConnection() });
     list.push({ id: 'refresh', label: 'Refresh status now', run: () => tailnet.refresh() });
+    list.push({ id: 'about', label: 'About Tailscale Manager (GitHub, website)', run: () => (tailnet.aboutOpen = true) });
     list.push({ id: 'app-update', label: 'Check for Tailscale Manager updates', run: () => { tailnet.go('updates'); void tailnet.checkAppUpdate(); } });
     for (const a of tailnet.accounts.filter((x) => !x.selected)) {
       list.push({ id: `acct:${a.key}`, label: `Switch to ${tailnet.accountName(a)}`, hint: 'Account', run: () => tailnet.switchAccount(a) });

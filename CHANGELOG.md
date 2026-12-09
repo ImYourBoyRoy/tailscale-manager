@@ -11,6 +11,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - **Right-click menus that belong to the app.** The web page menu (Reload, Back, Inspect) is gone. Right-clicking a device row offers Ping, Copy IP address, Copy name, Send file, Use as exit node and Add to or Remove from favourites; selected text offers Copy; a Sharing row offers Copy address; every page offers Refresh, the Connect/Disconnect and page-specific actions (Receive waiting files, Stop using exit node, Check for updates) and the command palette. Text fields keep their own Cut, Copy and Paste menu. In a development build, Shift + right-click still shows the web menu.
 - **Opening screen and notice.** The window paints an "Opening" screen in your theme the moment it loads, and a short "Opening Tailscale Manager" notification appears when you start the app by hand (not for the login item). The notice can be turned off under Notifications, Opening notice.
+- **About** (sidebar footer, or the command palette): version, a short description with the not-affiliated notice, and links to the author's website (imyourboyroy.com), GitHub profile, the source and releases, and the issue tracker. Package metadata now carries the same homepage, repository and MIT license.
 - **This device** is listed first on the Devices page, with a badge (no ping, send or forget on it).
 
 ### Fixed

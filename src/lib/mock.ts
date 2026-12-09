@@ -466,7 +466,7 @@ const INSTALLS: Record<string, InstallInfo> = {
 function seed(): AppUpdateState {
   const scenario = typeof window === 'undefined' ? '' : (new URLSearchParams(window.location.search).get('appupdate') ?? 'available');
   const base: AppUpdateState = {
-    current_version: '1.0.0',
+    current_version: '1.1.1',
     install: scenario === 'package' ? INSTALLS.package : INSTALLS.self,
     phase: { kind: 'available' },
     release: { version: '1.1.0', notes: NOTES, published: '2026-12-01T12:00:00+00:00', url: 'https://github.com/imyourboyroy/tailscale-manager/releases/tag/v1.1.0' },
