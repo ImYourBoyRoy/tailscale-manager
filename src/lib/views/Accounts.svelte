@@ -1,11 +1,12 @@
 <!-- ./src/lib/views/Accounts.svelte -->
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, onMount } from 'svelte';
   import { ChevronDown, ChevronRight, ExternalLink, LogIn, LogOut, Pencil, Plus, Radio, ShieldCheck, Trash2 } from '@lucide/svelte';
   import { tailnet } from '../state/app.svelte';
   import { toasts } from '../state/toast.svelte';
-  import { addAccount, cancelLogin, errorMessage, generateAuthUrl, grantOperator, listAccounts, openUrl, refreshLiveAccounts, removeAccountApi, setAccountApi, tailscaleLogout } from '../tauriApi';
+  import { addAccount, cancelLogin, errorMessage, fetchOperatorStatus, generateAuthUrl, grantOperator, listAccounts, openUrl, refreshLiveAccounts, removeAccountApi, setAccountApi, tailscaleLogout } from '../tauriApi';
   import { relativeTime } from '../format';
+  import type { OperatorStatus } from '../types';
   import type { AccountView } from '../types';
   import AdminAccessCard from '../ui/AdminAccessCard.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
@@ -173,11 +174,20 @@
       working = false;
     }
   }
+  let operatorStatus = $state<OperatorStatus | null>(null);
+  async function loadOperator() {
+    try {
+      operatorStatus = await fetchOperatorStatus();
+    } catch {
+      operatorStatus = null;
+    }
+  }
+  onMount(() => void loadOperator());
   async function operator() {
     working = true;
     try {
       toasts.success(await grantOperator());
-      await tailnet.refreshPrefs();
+      await Promise.all([tailnet.refreshPrefs(), loadOperator()]);
     } catch (e) {
       toasts.error(errorMessage(e));
     } finally {
@@ -276,18 +286,28 @@
 
   <AdminAccessCard />
 
-  <section class="card" aria-label="Permissions">
-    <div class="card-head"><h2>Permissions</h2></div>
-    <div class="setting">
-      <div class="text">
-        <div class="title">Control Tailscale without root</div>
-        <div class="desc">
-          {#if tailnet.prefs?.OperatorUser}Operator is <span class="mono">{tailnet.prefs.OperatorUser}</span>.&nbsp;{/if}Linux only: lets your user make changes without a password prompt each time. Asks for administrator approval once.
+  {#if operatorStatus?.supported}
+    <section class="card" aria-label="Permissions">
+      <div class="card-head"><h2>Permissions</h2></div>
+      <div class="setting">
+        <div class="text">
+          <div class="title">Control Tailscale without root</div>
+          <div class="desc">
+            {#if operatorStatus.granted}
+              <span class="mono">{operatorStatus.user}</span> is the Tailscale operator on this device, so changes here never ask for a password. Nothing more to do.
+            {:else}
+              {#if operatorStatus.current}The operator is currently <span class="mono">{operatorStatus.current}</span>, not <span class="mono">{operatorStatus.user}</span>.&nbsp;{/if}Lets <span class="mono">{operatorStatus.user}</span> make changes without a password prompt each time. Asks for administrator approval once.
+            {/if}
+          </div>
         </div>
+        {#if operatorStatus.granted}
+          <span class="badge ok"><span class="dot ok"></span> Granted</span>
+        {:else}
+          <button class="btn" onclick={operator} disabled={working}><ShieldCheck size={14} /> Grant</button>
+        {/if}
       </div>
-      <button class="btn" onclick={operator} disabled={working}><ShieldCheck size={14} /> Grant</button>
-    </div>
-  </section>
+    </section>
+  {/if}
 
   <!-- The links come from Rust: a custom control server has no Tailscale admin console. -->
   {#if tailnet.activeAccount?.admin_console}

@@ -46,7 +46,8 @@ import type {
   TailscaleStatus,
   TailscaleUpOptions,
   UpdateCheckResult,
-  WaitingFile
+  WaitingFile,
+  OperatorStatus
 } from './types';
 
 export const isTauri = (): boolean =>
@@ -190,7 +191,12 @@ export async function generateAuthUrl(): Promise<string> {
 
 export async function grantOperator(): Promise<string> {
   if (isTauri()) return invoke<string>('grant_operator');
-  return 'Operator permission granted (browser preview)';
+  return (await mock()).mockGrantOperator();
+}
+
+export async function fetchOperatorStatus(): Promise<OperatorStatus> {
+  if (isTauri()) return invoke<OperatorStatus>('get_operator_status');
+  return (await mock()).mockOperatorStatus();
 }
 
 export async function listAccounts(): Promise<AccountView[]> {

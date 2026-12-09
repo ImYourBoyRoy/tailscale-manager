@@ -44,7 +44,8 @@
     ['exit_node', 'Exit node lost', 'The exit node you are using went offline.'],
     ['devices', 'Devices coming and going', 'Any device going online or offline. Can be noisy.'],
     ['app_update', 'App updates', 'A new version of Tailscale Manager is available.'],
-    ['files', 'Taildrop files', 'Files sent to this device are waiting to be received.']
+    ['files', 'Taildrop files', 'Files sent to this device are waiting to be received.'],
+    ['starting', 'Opening notice', 'A short notice while the window opens after you start the app.']
   ];
 </script>
 

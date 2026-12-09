@@ -4,9 +4,14 @@
   import { ChevronsLeft, ChevronsRight, CircleAlert, Moon, Power, Sun, SunMoon, Terminal } from '@lucide/svelte';
   import { NAV } from './lib/nav';
   import { tailnet } from './lib/state/app.svelte';
+  import { ctxMenu } from './lib/state/contextmenu.svelte';
+  import { buildMenu } from './lib/contextMenu';
+  import { copyText } from './lib/clipboard';
+  import { runDeviceAction } from './lib/deviceActions';
   import AccountSwitcher from './lib/ui/AccountSwitcher.svelte';
   import BrandMark from './lib/ui/BrandMark.svelte';
   import CommandPalette from './lib/ui/CommandPalette.svelte';
+  import ContextMenu from './lib/ui/ContextMenu.svelte';
   import CopyButton from './lib/ui/CopyButton.svelte';
   import DebugConsole from './lib/ui/DebugConsole.svelte';
   import Toasts from './lib/ui/Toasts.svelte';
@@ -21,6 +26,42 @@
   import Sharing from './lib/views/Sharing.svelte';
   import Policy from './lib/views/Policy.svelte';
   import { admin } from './lib/state/admin.svelte';
+
+  // Right-click: no web page menu (Reload, Inspect...). Editable fields keep their own Cut/Copy/Paste menu; everything
+  // else gets actions for what was clicked and the open page. In a dev build, Shift + right-click keeps the web menu.
+  function onContext(e: MouseEvent) {
+    const t = e.target instanceof Element ? e.target : null;
+    if (t?.closest('input, textarea, [contenteditable=""], [contenteditable="true"]')) return;
+    if (import.meta.env.DEV && e.shiftKey) return;
+    e.preventDefault();
+    const peerId = t?.closest<HTMLElement>('[data-peer-id]')?.dataset.peerId;
+    const peer = peerId ? (tailnet.peers.find((p) => p.ID === peerId) ?? null) : null;
+    const copyEl = t?.closest<HTMLElement>('[data-copy]');
+    const items = buildMenu(
+      {
+        selection: window.getSelection()?.toString().trim() ?? '',
+        copy: copyEl?.dataset.copy ? { value: copyEl.dataset.copy, label: copyEl.dataset.copyLabel ?? 'value' } : null,
+        peer,
+        favorite: peer ? tailnet.isFavorite(peer.ID) : false,
+        view: tailnet.view,
+        running: tailnet.running,
+        filesWaiting: tailnet.filesWaiting.length,
+        exitNode: tailnet.exitNodeInUse?.HostName ?? null
+      },
+      {
+        copy: (text, done) => void copyText(text, done),
+        device: (action, p) => void runDeviceAction(action, p),
+        toggleFavorite: (id) => void tailnet.toggleFavorite(id),
+        refresh: () => void Promise.all([tailnet.refresh(), tailnet.refreshAccounts()]),
+        toggleConnection: () => void tailnet.toggleConnection(),
+        receiveFiles: () => void tailnet.receiveFiles(),
+        stopExitNode: () => void tailnet.useExitNode(null),
+        checkAppUpdate: () => void tailnet.checkAppUpdate(),
+        openPalette: () => (tailnet.paletteOpen = true)
+      }
+    );
+    ctxMenu.show(e.clientX, e.clientY, items);
+  }
 
   const THEMES = [
     ['system', 'System theme', SunMoon],
@@ -149,4 +190,7 @@
 </div>
 
 {#if tailnet.paletteOpen}<CommandPalette />{/if}
+<ContextMenu />
 <Toasts />
+
+<svelte:window oncontextmenu={onContext} />

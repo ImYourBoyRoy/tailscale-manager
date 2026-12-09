@@ -171,7 +171,7 @@
           <thead><tr><th>Address on your tailnet</th><th>Points to</th><th>Access</th><th class="num"><span class="sr-only">Actions</span></th></tr></thead>
           <tbody>
             {#each entries as e (e.id)}
-              <tr>
+              <tr data-copy={e.url} data-copy-label="address">
                 <td class="cell-medium">
                   <div class="row gap-0">
                     <span class="mono break-anywhere">{e.url}</span>

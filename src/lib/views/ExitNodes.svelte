@@ -112,7 +112,7 @@
           </thead>
           <tbody>
             {#each options as p (p.ID)}
-              <tr>
+              <tr data-peer-id={p.ID}>
                 <td>
                   <div class="cell-title">{p.HostName}</div>
                   <div class="cell-sub">{osLabel(p.OS)} · {shortName(p.DNSName, p.HostName)}</div>

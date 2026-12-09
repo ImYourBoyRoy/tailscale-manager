@@ -26,11 +26,13 @@ pub struct NotificationPrefs {
     pub app_update: bool,
     /// Taildrop files are waiting to be received on this device.
     pub files: bool,
+    /// A short "opening" notice when the app is started by hand, since the window can take a moment.
+    pub starting: bool,
 }
 
 impl Default for NotificationPrefs {
     fn default() -> Self {
-        Self { key_expiry: true, connection: true, exit_node: true, devices: false, app_update: true, files: true }
+        Self { key_expiry: true, connection: true, exit_node: true, devices: false, app_update: true, files: true, starting: true }
     }
 }
 

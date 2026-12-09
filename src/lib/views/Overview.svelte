@@ -116,7 +116,7 @@
             <tbody>
               {#each active as p (p.ID)}
                 {@const path = peerPath(p)}
-                <tr>
+                <tr data-peer-id={p.ID}>
                   <td>
                     <div class="row"><span class="dot ok"></span><span class="truncate">{p.HostName}</span></div>
                   </td>

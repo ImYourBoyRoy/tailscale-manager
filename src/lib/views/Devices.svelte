@@ -19,7 +19,7 @@
   type SortKey = 'name' | 'status' | 'os' | 'traffic' | 'account';
   type Scope = 'active' | 'all';
   /** A device row: live (from the connected account) or a snapshot of another account's device. */
-  type Row = TailscalePeer & { _acct?: string; _acctId?: string; _stale?: boolean; _api?: boolean; _syncedAt?: number };
+  type Row = TailscalePeer & { _self?: boolean; _acct?: string; _acctId?: string; _stale?: boolean; _api?: boolean; _syncedAt?: number };
 
   let scope = $state<Scope>('active');
   let query = $state('');
@@ -103,7 +103,9 @@
 
   // Live devices of the connected account, plus (in "All accounts") snapshots of the others.
   const sourceRows = $derived.by((): Row[] => {
-    const liveRows: Row[] = tailnet.peers.map((p) => ({ ...p, _acct: activeName }));
+    // This device comes first: it is part of the tailnet too, and people look for it.
+    const me: Row[] = tailnet.self ? [{ ...tailnet.self, _self: true, _acct: activeName }] : [];
+    const liveRows: Row[] = [...me, ...tailnet.peers.map((p) => ({ ...p, _acct: activeName }))];
     if (!showAll) return liveRows;
     const stale = tailnet.accounts
       .filter((a) => !a.selected)
@@ -141,11 +143,13 @@
       status: (a, b) => Number(b.Online === true && !b._stale) - Number(a.Online === true && !a._stale) || a.HostName.localeCompare(b.HostName)
     };
     // Starred devices stay on top whatever the sort order.
-    return starredFirst(sorted(list, (a, b) => by[sortKey](a, b) * sortDir), (p) => starred(p));
+    const ordered = starredFirst(sorted(list, (a, b) => by[sortKey](a, b) * sortDir), (p) => starred(p));
+    // ...but this device always leads the list.
+    return [...ordered.filter((p) => p._self), ...ordered.filter((p) => !p._self)];
   });
 
   /** Snapshots of other accounts have no stable ID of this tailnet, so only live devices can be starred. */
-  const starred = (p: Row) => !p._stale && tailnet.isFavorite(p.ID);
+  const starred = (p: Row) => !p._stale && !p._self && tailnet.isFavorite(p.ID);
 
   function sortBy(k: SortKey) {
     if (sortKey === k) sortDir = sortDir === 1 ? -1 : 1;
@@ -278,7 +282,7 @@
 {/snippet}
 
 <div class="page">
-  <PageHeader title="Devices" subtitle={showAll ? `${tailnet.accounts.length} accounts · ${sourceRows.length} devices` : `${tailnet.online.length} of ${tailnet.peers.length} devices online`}>
+  <PageHeader title="Devices" subtitle={showAll ? `${tailnet.accounts.length} accounts · ${sourceRows.length} devices` : `${sourceRows.filter((p) => p.Online).length} of ${sourceRows.length} devices online`}>
     {#snippet actions()}
       <button class="btn" onclick={receive} disabled={receiving} aria-label={tailnet.filesWaiting.length ? `Receive files (${tailnet.filesWaiting.length} waiting)` : undefined}>
         <Download size={14} /> {receiving ? 'Receiving…' : 'Receive files'}
@@ -333,9 +337,9 @@
               {@const badge = pathBadge(p)}
               {@const exp = keyExpiry(p.KeyExpiry, p.Expired)}
               {@const facts = insightOf(p)}
-              <tr class="clickable" class:stale={p._stale} onclick={(e) => { if (!(e.target as Element).closest('button, [role="menu"]')) openDetails(p); }}>
+              <tr class="clickable" class:stale={p._stale} data-peer-id={p._self ? undefined : p.ID} data-copy={p._self ? p.TailscaleIPs?.[0] : undefined} data-copy-label="IP address" onclick={(e) => { if (!(e.target as Element).closest('button, [role="menu"]')) openDetails(p); }}>
                 <td class="nowrap">
-                  {#if !p._stale}
+                  {#if !p._stale && !p._self}
                     <button type="button" class="btn ghost icon sm star" aria-pressed={starred(p)} aria-label="Favourite {p.HostName}" title={starred(p) ? 'Remove from favourites' : 'Add to favourites'} onclick={() => tailnet.toggleFavorite(p.ID)}><Star size={14} /></button>
                   {/if}
                 </td>
@@ -350,7 +354,7 @@
                 </td>
                 <td class="cell-narrow">
                   <button type="button" class="cell-link" onclick={(e) => { e.stopPropagation(); openDetails(p); }} aria-label="Open details for {p.HostName}">
-                    <div class="cell-title truncate">{p.HostName}</div>
+                    <div class="row wrap gap-4"><span class="cell-title truncate">{p.HostName}</span>{#if p._self}<span class="badge accent">This device</span>{/if}</div>
                     <div class="row wrap gap-4">
                       {#if shortName(p.DNSName, p.HostName).toLowerCase() !== p.HostName.toLowerCase()}<span class="cell-sub truncate mono">{shortName(p.DNSName, p.HostName)}</span>{/if}
                       {#each p.Tags ?? [] as t (t)}<span class="badge">{t.replace('tag:', '')}</span>{/each}
@@ -366,17 +370,20 @@
                   {/if}
                 </td>
                 <td>{osLabel(p.OS)}</td>
-                <td><span class="badge {badge.tone}">{badge.text}</span></td>
+                <td>{#if p._self}<span class="faint">–</span>{:else}<span class="badge {badge.tone}">{badge.text}</span>{/if}</td>
                 <td class="num nowrap">
                   {#if traffic(p) > 0}<span title="Received">↓ {formatBytes(p.RxBytes)}</span> <span class="faint" title="Sent">↑ {formatBytes(p.TxBytes)}</span>{:else}<span class="faint">–</span>{/if}
                 </td>
                 <td class="nowrap">
                   {#if p._stale}<span class="faint">{p._api ? 'via API' : 'snapshot'} {relativeTime(new Date(p._syncedAt ?? 0).toISOString())}</span>
+                  {:else if p._self}<span class="faint">{p.Online ? 'connected' : 'disconnected'}</span>
                   {:else if p.Online}<span class="faint">{exp && exp.tone !== 'muted' ? exp.label : relativeTime(p.LastHandshake) === 'never' ? 'connected' : `handshake ${relativeTime(p.LastHandshake)}`}</span>
                   {:else}<span class="faint">{relativeTime(p.LastSeen)}</span>{/if}
                 </td>
                 <td class="nowrap">
+                  {#if !p._self}
                   <button type="button" class="btn ghost icon sm" aria-label="Send file to {p.HostName}" title="Send file" disabled={!p.Online || p._stale} onclick={(e) => { e.stopPropagation(); openSend(p); }}><Send size={14} /></button>
+                  {/if}
                   {#if !p._stale}
                     <Menu label="Actions for {p.HostName}" triggerLabel="More actions for {p.HostName}" triggerClass="btn ghost icon sm">
                       {#snippet trigger()}<Ellipsis size={14} />{/snippet}
@@ -395,7 +402,7 @@
                             <span class="menu-text"><span class="menu-title">Copy IP address</span><span class="menu-sub mono">{ip}</span></span>
                           </button>
                         {/if}
-                        {#if p.Online && p.TailscaleIPs?.[0]}
+                        {#if p.Online && !p._self && p.TailscaleIPs?.[0]}
                           <button type="button" role="menuitem" class="menu-item" onclick={() => { close(); void tailnet.pingDevice(p); }}>
                             <span class="menu-check"><Gauge size={14} /></span>
                             <span class="menu-text"><span class="menu-title">Ping</span></span>
@@ -470,13 +477,13 @@
   {/if}
   {#snippet footer()}
     {#if live}
-      {#if !live._stale}<button class="btn danger-outline sm" onclick={() => (forgetOpen = true)}><Trash2 size={14} /> Forget</button>{/if}
+      {#if !live._stale && !live._self}<button class="btn danger-outline sm" onclick={() => (forgetOpen = true)}><Trash2 size={14} /> Forget</button>{/if}
       <span class="spacer"></span>
       {#if tailnet.activeAccount?.admin_console}
         {@const machines = tailnet.activeAccount.admin_console.machines}
         <button class="btn sm" onclick={() => openUrl(machines)}><ExternalLink size={14} /> Admin console</button>
       {/if}
-      {#if live.Online && !live._stale}
+      {#if live.Online && !live._stale && !live._self}
         <button class="btn sm" onclick={() => ping(live)} disabled={pinging}><Gauge size={14} /> {pinging ? 'Pinging…' : 'Ping'}</button>
         <button class="btn sm" onclick={() => openSend(live)}><Send size={14} /> Send file</button>
       {/if}

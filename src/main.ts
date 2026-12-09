@@ -1,5 +1,5 @@
 // ./src/main.ts
-import './styles/index.css';
+// Styles are linked from index.html so the opening screen is styled before this script runs.
 import App from './App.svelte';
 import { mount } from 'svelte';
 
@@ -22,5 +22,8 @@ if (import.meta.env.DEV) {
 const app = mount(App, {
   target: document.getElementById('app')!,
 });
+
+// The opening screen has done its job.
+document.getElementById('boot')?.remove();
 
 export default app;

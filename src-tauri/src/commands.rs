@@ -238,9 +238,40 @@ pub async fn tailscale_logout(app: AppHandle, state: State<'_, AppState>) -> Res
     r
 }
 
+/// The operator the daemon reports, read directly where possible and through the CLI otherwise.
+async fn current_operator(app: &AppHandle, state: &AppState) -> Option<String> {
+    let prefs = match crate::localapi::prefs().await {
+        Ok(p) => Ok(p),
+        Err(_) => TailscaleCli::get_prefs(Some(app), &state.logger).await,
+    };
+    prefs.ok().and_then(|p| p.operator_user)
+}
+
+/// Whether this user can already control Tailscale without a password prompt (Linux only).
+#[tauri::command]
+pub async fn get_operator_status(app: AppHandle, state: State<'_, AppState>) -> Res<crate::operator::OperatorStatus> {
+    let current = current_operator(&app, &state).await;
+    Ok(crate::operator::status(cfg!(target_os = "linux"), &crate::operator::login_user(), current.as_deref()))
+}
+
+/// Grants the operator permission if it is missing, then reads it back: success is only reported when the
+/// daemon now names this user.
 #[tauri::command]
 pub async fn grant_operator(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
-    TailscaleCli::grant_operator(Some(&app), &state.logger).await
+    let user = crate::operator::login_user();
+    let before = crate::operator::status(cfg!(target_os = "linux"), &user, current_operator(&app, &state).await.as_deref());
+    if !before.supported {
+        return Err("The operator permission only exists on Linux".to_string());
+    }
+    if before.granted {
+        return Ok(format!("{} already has operator permission; nothing was changed", user));
+    }
+    let msg = TailscaleCli::grant_operator(Some(&app), &state.logger).await?;
+    let after = crate::operator::status(true, &user, current_operator(&app, &state).await.as_deref());
+    if !after.granted {
+        return Err(format!("The change did not take effect: Tailscale reports operator {}", after.current.as_deref().unwrap_or("(none)")));
+    }
+    Ok(msg)
 }
 
 #[tauri::command]

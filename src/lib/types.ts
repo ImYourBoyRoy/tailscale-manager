@@ -296,6 +296,7 @@ export interface NotificationPrefs {
   devices: boolean;
   app_update: boolean;
   files: boolean;
+  starting: boolean;
 }
 
 /** A file waiting in the Taildrop inbox (names and sizes only; nothing is received until the user asks). */
@@ -400,6 +401,14 @@ export interface LogEntry {
   source: string;
   message: string;
   details?: string;
+}
+
+// ---- Operator permission (operator.rs): Linux only, lets this user control Tailscale without a password prompt ----
+export interface OperatorStatus {
+  supported: boolean;
+  user: string;
+  current: string | null;
+  granted: boolean;
 }
 
 // ---- Control server (control_server.rs): Tailscale's own service or a custom one such as Headscale ----

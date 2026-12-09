@@ -7,6 +7,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Right-click menus that belong to the app.** The web page menu (Reload, Back, Inspect) is gone. Right-clicking a device row offers Ping, Copy IP address, Copy name, Send file, Use as exit node and Add to or Remove from favourites; selected text offers Copy; a Sharing row offers Copy address; every page offers Refresh, the Connect/Disconnect and page-specific actions (Receive waiting files, Stop using exit node, Check for updates) and the command palette. Text fields keep their own Cut, Copy and Paste menu. In a development build, Shift + right-click still shows the web menu.
+- **Opening screen and notice.** The window paints an "Opening" screen in your theme the moment it loads, and a short "Opening Tailscale Manager" notification appears when you start the app by hand (not for the login item). The notice can be turned off under Notifications, Opening notice.
+- **This device** is listed first on the Devices page, with a badge (no ping, send or forget on it).
+
+### Fixed
+
+- The Permissions card ("Control Tailscale without root") now shows **Granted** when your user is already the operator, instead of an always-available Grant button that did nothing visible. Granting reads the result back and says if it did not take effect. The card is hidden on macOS and Windows, where the permission does not exist.
+
 ## [1.1.1] - 2026-12-09
 
 ### Fixed

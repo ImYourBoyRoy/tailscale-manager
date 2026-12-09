@@ -4,7 +4,8 @@
   import { tick } from 'svelte';
   import { copyText } from '../clipboard';
   import { NAV } from '../nav';
-  import { deviceCommandSpecs, deviceName, matchesWords, matchingDeviceCommands, queryWords, type DeviceCommandSpec } from '../paletteDevices';
+  import { runDeviceAction } from '../deviceActions';
+  import { deviceCommandSpecs, matchesWords, matchingDeviceCommands, queryWords, type DeviceCommandSpec } from '../paletteDevices';
   import { tailnet } from '../state/app.svelte';
 
   interface Cmd {
@@ -50,20 +51,7 @@
   const deviceSpecs = $derived(deviceCommandSpecs(tailnet.peers));
 
   /** The per-device commands reuse the actions the Devices and Exit nodes pages already have. */
-  function runDevice({ action, peer }: DeviceCommandSpec) {
-    switch (action) {
-      case 'ping':
-        return tailnet.pingDevice(peer);
-      case 'copy-ip':
-        return copyText(peer.TailscaleIPs?.[0] ?? '', 'IP address copied');
-      case 'copy-name':
-        return copyText(deviceName(peer), 'Device name copied');
-      case 'send':
-        return tailnet.requestSend(peer);
-      case 'use-exit':
-        return tailnet.useExitNode(peer);
-    }
-  }
+  const runDevice = ({ action, peer }: DeviceCommandSpec) => runDeviceAction(action, peer);
 
   const shown = $derived.by((): Cmd[] => {
     const words = queryWords(query);

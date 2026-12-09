@@ -6,9 +6,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="color-scheme" content="light dark" />
     <title>Tailscale Manager</title>
+    <!-- Styles and the saved theme load first so the opening screen is painted in the right colours. -->
+    <link rel="stylesheet" href="/src/styles/index.css" />
+    <script src="/boot.js"></script>
   </head>
   <body>
-    <div id="app"></div>
+    <div id="app">
+      <div class="boot" id="boot" role="status" aria-live="polite">
+        <span class="boot-dots" aria-hidden="true"><i></i><i></i><i></i></span>
+        <p>Starting Tailscale Manager&hellip;</p>
+      </div>
+    </div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

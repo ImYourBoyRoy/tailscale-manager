@@ -42,7 +42,8 @@ import type {
   TailscalePeer,
   TailscalePrefs,
   TailscaleStatus,
-  WaitingFile
+  WaitingFile,
+  OperatorStatus
 } from './types';
 
 const SUFFIX = 'tail-example.ts.net';
@@ -437,7 +438,7 @@ let settingsState: AppSettings = {
   launch_at_login: false,
   start_minimized: true,
   close_to_tray: false,
-  notifications: { key_expiry: true, connection: true, exit_node: true, devices: false, app_update: true, files: true },
+  notifications: { key_expiry: true, connection: true, exit_node: true, devices: false, app_update: true, files: true, starting: true },
   updates: { check_automatically: true }
 };
 export const mockSettings = (): AppSettingsView => ({ settings: settingsState, autostart_enabled: settingsState.launch_at_login });
@@ -802,4 +803,13 @@ export const mockRejectPending = (key: string) => {
 export const mockApplyPending = (key: string): ApplyResult => {
   adminPending[key] = null;
   return { backup: '~/.local/share/com.imyourboyroy.tailscale-manager/policy-backups/preview.hujson', new_etag: '"a77c"' };
+};
+
+// ---- Operator permission (stand-in for operator.rs) ----
+let operatorGranted = false;
+export const mockOperatorStatus = (): OperatorStatus => ({ supported: true, user: 'alex', current: operatorGranted ? 'alex' : null, granted: operatorGranted });
+export const mockGrantOperator = (): string => {
+  if (operatorGranted) return 'alex already has operator permission; nothing was changed';
+  operatorGranted = true;
+  return 'Operator permission granted to alex';
 };

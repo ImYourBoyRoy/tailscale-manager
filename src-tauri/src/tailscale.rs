@@ -788,7 +788,10 @@ impl TailscaleCli {
     }
 
     pub async fn grant_operator(app: Option<&AppHandle>, logger: &DebugLogger) -> Result<String, String> {
-        let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "user".to_string());
+        let user = crate::operator::login_user();
+        if user.is_empty() {
+            return Err("Could not tell which user this is, so the operator permission was not changed".to_string());
+        }
         let op_flag = format!("--operator={}", user);
         
         logger.log(

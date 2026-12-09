@@ -29,6 +29,7 @@ mod insights;
 mod localapi;
 mod mcp_server;
 mod monitor;
+mod operator;
 mod serve;
 mod settings;
 mod taildrop;
@@ -111,6 +112,7 @@ pub fn run() {
             commands::suggest_exit_node,
             commands::tailscale_logout,
             commands::grant_operator,
+            commands::get_operator_status,
             commands::get_lock_status,
             commands::get_serve_status,
             commands::get_funnel_status,
@@ -233,6 +235,14 @@ pub fn run() {
                 &format!("Tailscale Manager v{} on {}/{}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH),
                 Some(format!("Resolved Tailscale binary: {}\nMCP endpoint: http://127.0.0.1:{}/mcp (bearer token required)", TailscaleCli::get_binary_path(), MCP_PORT)),
             );
+
+            // Started by hand: say so right away, the window can take a moment to appear. Not for the login item.
+            if !start_hidden && handle.state::<settings::SettingsStore>().get().notifications.starting {
+                let (app, logger) = (handle.clone(), state.logger.clone());
+                std::thread::spawn(move || {
+                    monitor::deliver(&app, &logger, &events::Notice { title: "Opening Tailscale Manager\u{2026}".into(), body: "The window will appear in a moment.".into() });
+                });
+            }
 
             // Started by the login item: stay in the tray.
             if start_hidden && let Some(w) = handle.get_webview_window("main") {
