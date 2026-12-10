@@ -9,6 +9,16 @@ use serde_json::{Value, json};
 /// The agent usage guide, also installed as a Claude Code skill and served as `tailscale://guide`.
 pub const GUIDE: &str = include_str!("../../skills/tailscale-manager-agent/SKILL.md");
 
+/// The guide as an agent reads it over MCP: the same text without the skill file's front matter (the `---` block
+/// holds the skill's name and trigger description, which mean nothing to a client that already connected).
+pub fn guide_body() -> &'static str {
+    let rest = GUIDE.strip_prefix("---\n").unwrap_or(GUIDE);
+    match rest.split_once("\n---\n") {
+        Some((_, body)) if GUIDE.starts_with("---\n") => body.trim_start_matches('\n'),
+        _ => GUIDE,
+    }
+}
+
 pub const GUIDE_URI: &str = "tailscale://guide";
 
 /// Sent to every client in the `initialize` reply: the few rules that matter even if nothing else is read.
@@ -234,6 +244,9 @@ mod tests {
     fn the_guide_is_embedded_and_has_its_front_matter() {
         assert!(GUIDE.starts_with("---\nname: tailscale-manager-agent\n"));
         assert!(GUIDE.contains("## Workflows"));
+        let body = guide_body();
+        assert!(body.starts_with("# Using Tailscale Manager from an agent"), "front matter removed: {:?}", &body[..40]);
+        assert!(!body.contains("name: tailscale-manager-agent") && body.contains("## Workflows"));
     }
 
     #[test]

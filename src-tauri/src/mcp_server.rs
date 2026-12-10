@@ -933,7 +933,7 @@ pub async fn dispatch_with(state: &McpState, req: JsonRpcRequest, record: bool) 
                 None => err_response(id, -32002, format!("Resource not found: {uri}")),
                 Some(r) => {
                     let text = match r.tool {
-                        None => Ok(mcp_guide::GUIDE.to_string()),
+                        None => Ok(mcp_guide::guide_body().to_string()),
                         Some(tool) => run_tool(state, tool, &json!({}), record).await.map(|v| v["content"][0]["text"].as_str().unwrap_or("").to_string()),
                     };
                     match text {
