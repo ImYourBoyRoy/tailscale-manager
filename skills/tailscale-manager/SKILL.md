@@ -27,6 +27,10 @@ node scripts/wcag_auditor/wcag-auditor.mjs ./src
 npm run build:app      # release binary -> ./app/tailscale-manager
 ```
 
+## Agent layer
+
+`mcp_guide.rs` (instructions, resources, prompts, skill install) embeds `skills/tailscale-manager-agent/SKILL.md`, the guide for agents *using* the tools; keep it in step with `tool_definitions()` (a test fails if the guide names a missing tool). `agent_controls.rs` and `agent_activity.rs` back read-only mode, per-tool switches and the activity record.
+
 ## MCP access
 
 Every request needs `Authorization: Bearer <token>`. The token is shown on the "AI agents" page and stored

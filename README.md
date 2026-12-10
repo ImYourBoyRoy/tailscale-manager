@@ -176,10 +176,21 @@ claude mcp add tailscale -- tailscale-manager --mcp-stdio
 
 Tools (the list comes from the server itself, so the AI agents page always matches it):
 
-- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_dns_status`, `dns_query` (name, optional record type), `suggest_exit_node`, `run_netcheck`, `get_logs`.
+- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_dns_status`, `dns_query` (name, optional record type), `suggest_exit_node`, `run_netcheck`, `run_diagnostics`, `get_derp_regions`, `get_lock_status`, `get_logs`.
 - Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node` and `set_prefs`.
 - Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_serve_config`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
 - Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy` and `serve_remove`.
+
+### What agents are told, and what you control
+
+Beyond the tool list the server sends agents its own guidance, so a client that connects already knows the rules:
+
+- **Instructions** in the `initialize` reply: read before you write, change one thing at a time, read the result back, refusals are final, and what agents can never do (Funnel, applying a policy, deleting devices, creating keys).
+- **Resources** (`resources/list`, `resources/read`): `tailscale://guide` (the full usage guide) and live read-only views `tailscale://status`, `tailscale://prefs`, `tailscale://routes`, `tailscale://serve` and `tailscale://dns`.
+- **Prompts** (`prompts/list`, `prompts/get`): ready-made workflows with validated arguments: `diagnose_connectivity`, `advertise_subnet_route`, `use_exit_node`, `share_local_service` and `review_policy_change`.
+- **A skill** that teaches the same guide to your agent: **AI agents, Teach your agent** installs it to `~/.claude/skills/tailscale-manager-agent/` (Claude Code) or `~/.agents/skills/tailscale-manager-agent/` (other agents). The source is `skills/tailscale-manager-agent/SKILL.md`; the app embeds it, so the page, the server and the skill never disagree.
+
+On the **AI agents** page you decide what agents may do. **Read-only mode** hides every tool that changes state and refuses it if called; a switch beside each tool turns single tools off. Rust enforces both on every request, from HTTP and from `--mcp-stdio` alike (the choice lives in `agent-controls.json` in the app data folder). **Recent activity** lists what agents did: tool, time and outcome. Only argument *names* are kept, never values or results (`agent-activity.jsonl`, owner-only, newest 300 kept). Calls made with the in-app tester are not counted as agent activity.
 
 `serve_proxy` shares a **local** service (`localhost`, `127.0.0.1` or `[::1]` only) with your tailnet and `serve_remove` stops sharing one entry; `get_serve_config` lists the entries as structured data. Agents cannot turn on Funnel (public internet access), cannot reset everything, cannot overwrite an existing entry, and cannot touch an entry or port that is already public: those are done in the app (see [Sharing](#sharing-serve-and-funnel)).
 - Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs`, and, when admin access is enabled for an account, `list_admin_devices`, `get_policy` and `validate_policy`.

@@ -643,11 +643,81 @@ pub fn get_mcp_info(mcp: State<'_, McpState>) -> McpInfo {
     }
 }
 
+/// All tools, including those switched off or hidden by read-only mode.
+#[tauri::command]
+pub fn list_all_mcp_tools() -> serde_json::Value {
+    mcp_server::tool_definitions()
+}
+
+#[derive(serde::Serialize)]
+pub struct AgentControlsView {
+    read_only: bool,
+    disabled_tools: Vec<String>,
+}
+
+#[tauri::command]
+pub fn get_agent_controls(mcp: State<'_, McpState>) -> AgentControlsView {
+    let c = mcp.controls().get();
+    AgentControlsView { read_only: c.read_only, disabled_tools: c.disabled_tools.into_iter().collect() }
+}
+
+/// Replaces what agents may do. Names that are not tools are dropped.
+#[tauri::command]
+pub fn set_agent_controls(read_only: bool, disabled_tools: Vec<String>, mcp: State<'_, McpState>) -> Res<AgentControlsView> {
+    let known: Vec<String> = mcp_server::tool_names(true).into_iter().chain(mcp_server::tool_names(false)).collect();
+    let next = crate::agent_controls::sanitize(crate::agent_controls::AgentControls { read_only, disabled_tools: disabled_tools.into_iter().collect() }, &known);
+    mcp.controls().set(next)?;
+    Ok(get_agent_controls(mcp))
+}
+
+#[tauri::command]
+pub fn get_agent_activity(limit: Option<usize>, mcp: State<'_, McpState>) -> Vec<crate::agent_activity::Entry> {
+    mcp.activity().recent(limit.unwrap_or(50).clamp(1, 300))
+}
+
+#[tauri::command]
+pub fn clear_agent_activity(mcp: State<'_, McpState>) -> Res<()> {
+    mcp.activity().clear()
+}
+
+#[derive(serde::Serialize)]
+pub struct SkillStatus {
+    target: crate::mcp_guide::SkillTarget,
+    label: &'static str,
+    path: String,
+    state: crate::mcp_guide::SkillState,
+}
+
+fn home_dir() -> Res<std::path::PathBuf> {
+    let var = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    std::env::var_os(var).filter(|v| !v.is_empty()).map(std::path::PathBuf::from).ok_or_else(|| "Could not find your home folder".to_string())
+}
+
+#[tauri::command]
+pub fn get_agent_skill_status() -> Res<Vec<SkillStatus>> {
+    let home = home_dir()?;
+    Ok(crate::mcp_guide::SkillTarget::ALL
+        .into_iter()
+        .map(|t| {
+            let path = crate::mcp_guide::skill_path(&home, t);
+            SkillStatus { target: t, label: t.label(), state: crate::mcp_guide::skill_state(&path), path: path.display().to_string() }
+        })
+        .collect())
+}
+
+/// Installs (or updates) the agent usage skill for one client. Only the skill file is written.
+#[tauri::command]
+pub fn install_agent_skill(target: crate::mcp_guide::SkillTarget) -> Res<Vec<SkillStatus>> {
+    let path = crate::mcp_guide::skill_path(&home_dir()?, target);
+    crate::mcp_guide::install_skill(&path)?;
+    get_agent_skill_status()
+}
+
 /// Runs a JSON-RPC request in-process for the built-in tool tester (no HTTP, no token needed).
 #[tauri::command]
 pub async fn mcp_local_call(method: String, params: Option<serde_json::Value>, mcp: State<'_, McpState>) -> Res<serde_json::Value> {
     let req = JsonRpcRequest { jsonrpc: Some("2.0".to_string()), id: Some(serde_json::json!(1)), method, params };
-    let resp = mcp_server::dispatch(&mcp, req).await.ok_or_else(|| "No response".to_string())?;
+    let resp = mcp_server::dispatch_with(&mcp, req, false).await.ok_or_else(|| "No response".to_string())?;
     serde_json::to_value(resp).map_err(|e| e.to_string())
 }
 

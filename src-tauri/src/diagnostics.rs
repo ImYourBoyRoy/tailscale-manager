@@ -240,7 +240,14 @@ pub fn assemble(p: &Probe) -> Diagnostics {
         }
     }
 
-    let overall = checks
+    let overall = worst(&checks);
+
+    Diagnostics { checks, overall, cli_path: p.cli_path.clone(), cli_version }
+}
+
+/// The worst state among the checks (Ok when there are none).
+pub fn worst(checks: &[Check]) -> CheckState {
+    checks
         .iter()
         .map(|c| c.state)
         .max_by_key(|s| match s {
@@ -249,9 +256,7 @@ pub fn assemble(p: &Probe) -> Diagnostics {
             CheckState::Warn => 2,
             CheckState::Fail => 3,
         })
-        .unwrap_or(CheckState::Ok);
-
-    Diagnostics { checks, overall, cli_path: p.cli_path.clone(), cli_version }
+        .unwrap_or(CheckState::Ok)
 }
 
 pub async fn run(app: Option<&AppHandle>, logger: &DebugLogger, mcp: ListenStatus, keychain_error: Option<String>) -> Diagnostics {

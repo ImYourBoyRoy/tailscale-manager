@@ -5,6 +5,9 @@
  */
 
 import type {
+  AgentActivityEntry,
+  AgentControls,
+  AgentSkillStatus,
   AccountSnapshot,
   AccountView,
   AdminCheck,
@@ -812,4 +815,31 @@ export const mockGrantOperator = (): string => {
   if (operatorGranted) return 'alex already has operator permission; nothing was changed';
   operatorGranted = true;
   return 'Operator permission granted to alex';
+};
+
+// ---- Agent controls, activity and skill (browser preview stand-ins; the desktop app asks Rust) ----
+let agentControls: AgentControls = { read_only: false, disabled_tools: [] };
+let agentActivity: AgentActivityEntry[] = [
+  { time_ms: Date.now() - 4 * 60_000, tool: 'get_status', write: false, outcome: 'ok', arg_names: [], note: '' },
+  { time_ms: Date.now() - 3 * 60_000, tool: 'ping', write: false, outcome: 'ok', arg_names: ['target'], note: '' },
+  { time_ms: Date.now() - 90_000, tool: 'set_prefs', write: true, outcome: 'error', arg_names: ['subnet_routes'], note: 'Invalid route: 192.168.1.5/24 has bits set; use 192.168.1.0/24' }
+];
+let skillStates: Record<AgentSkillStatus['target'], AgentSkillStatus['state']> = { claude: 'missing', agents: 'missing' };
+
+export const mockAgentControls = (): AgentControls => ({ ...agentControls, disabled_tools: [...agentControls.disabled_tools] });
+export const mockSetAgentControls = (c: AgentControls): AgentControls => {
+  agentControls = { read_only: c.read_only, disabled_tools: [...c.disabled_tools] };
+  return mockAgentControls();
+};
+export const mockAgentActivity = (): AgentActivityEntry[] => [...agentActivity].sort((a, b) => b.time_ms - a.time_ms);
+export const mockClearAgentActivity = (): void => {
+  agentActivity = [];
+};
+export const mockSkillStatus = (): AgentSkillStatus[] => [
+  { target: 'claude', label: 'Claude Code', path: '~/.claude/skills/tailscale-manager-agent/SKILL.md', state: skillStates.claude },
+  { target: 'agents', label: 'Other agents (~/.agents)', path: '~/.agents/skills/tailscale-manager-agent/SKILL.md', state: skillStates.agents }
+];
+export const mockInstallSkill = (target: AgentSkillStatus['target']): AgentSkillStatus[] => {
+  skillStates[target] = 'current';
+  return mockSkillStatus();
 };

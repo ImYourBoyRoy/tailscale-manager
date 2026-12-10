@@ -2,10 +2,16 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { Play, Eye, EyeOff } from '@lucide/svelte';
-  import { errorMessage, getMcpInfo, listMcpTools, mcpLocalCall } from '../tauriApi';
-  import type { McpInfo, McpTool } from '../types';
+  import { errorMessage, getAgentControls, getMcpInfo, listMcpTools, mcpLocalCall, setAgentControls } from '../tauriApi';
+  import { setToolEnabled, toolEnabled } from '../agentControls';
+  import { toasts } from '../state/toast.svelte';
+  import type { AgentControls, McpInfo, McpTool } from '../types';
+  import AgentActivityCard from '../ui/AgentActivityCard.svelte';
+  import AgentControlsCard from '../ui/AgentControlsCard.svelte';
+  import AgentSkillCard from '../ui/AgentSkillCard.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
+  import Toggle from '../ui/Toggle.svelte';
 
   /** The server's own tool list (Rust owns it). */
   let tools = $state<McpTool[]>([]);
@@ -25,6 +31,20 @@
     return JSON.stringify(sample);
   }
 
+  let controls = $state<AgentControls>({ read_only: false, disabled_tools: [] });
+  let controlsBusy = $state(false);
+
+  async function saveControls(next: AgentControls) {
+    controlsBusy = true;
+    try {
+      controls = await setAgentControls(next);
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    } finally {
+      controlsBusy = false;
+    }
+  }
+
   let info = $state<McpInfo | null>(null);
   let reveal = $state(false);
   let tool = $state('get_status');
@@ -36,6 +56,7 @@
   onMount(async () => {
     info = await getMcpInfo();
     try {
+      controls = await getAgentControls();
       tools = await listMcpTools();
     } catch (e) {
       output = errorMessage(e);
@@ -111,24 +132,28 @@
     </div>
   </section>
 
-  <div class="cols-2">
-    <section class="card" aria-label="Available tools">
-      <div class="card-head"><h2>Tools</h2></div>
-      <div class="table-wrap">
-        <table class="table">
-          <tbody>
-            {#each tools as t (t.name)}
-              <tr>
-                <td class="nowrap"><span class="mono">{t.name}</span></td>
-                <td class="muted">{summary(t)}</td>
-                <td>{#if isWrite(t)}<span class="badge warn">Changes state</span>{:else}<span class="badge">Read-only</span>{/if}</td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-      </div>
-    </section>
+  <AgentControlsCard {controls} busy={controlsBusy} onchange={saveControls} />
 
+  <section class="card" aria-label="Available tools">
+    <div class="card-head"><h2>Tools</h2></div>
+    <div class="table-wrap">
+      <table class="table">
+        <thead><tr><th scope="col">Tool</th><th scope="col">What it does</th><th scope="col">Kind</th><th scope="col">Allowed</th></tr></thead>
+        <tbody>
+          {#each tools as t (t.name)}
+            <tr>
+              <td class="nowrap"><span class="mono">{t.name}</span></td>
+              <td class="muted">{summary(t)}</td>
+              <td>{#if isWrite(t)}<span class="badge warn">Changes state</span>{#if controls.read_only}<div class="hint">Hidden by read-only mode</div>{/if}{:else}<span class="badge">Read-only</span>{/if}</td>
+              <td><Toggle checked={toolEnabled(controls, t.name)} label={`Allow ${t.name}`} disabled={controlsBusy} onchange={(v) => saveControls(setToolEnabled(controls, t.name, v))} /></td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="cols-2">
     <section class="card" aria-label="Tool tester">
       <div class="card-head"><h2>Try a tool</h2></div>
       <div class="card-body stack gap-12">
@@ -146,5 +171,8 @@
         {#if output}<pre class="code" aria-label="Result" aria-live="polite">{output}</pre>{/if}
       </div>
     </section>
+    <AgentSkillCard />
   </div>
+
+  <AgentActivityCard />
 </div>

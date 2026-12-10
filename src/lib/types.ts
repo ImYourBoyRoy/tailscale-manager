@@ -212,6 +212,30 @@ export interface McpTool {
   annotations?: { readOnlyHint?: boolean };
 }
 
+/** What the person lets agents do (enforced in Rust). */
+export interface AgentControls {
+  read_only: boolean;
+  disabled_tools: string[];
+}
+
+export interface AgentActivityEntry {
+  time_ms: number;
+  tool: string;
+  write: boolean;
+  outcome: 'ok' | 'error' | 'blocked';
+  arg_names: string[];
+  note: string;
+}
+
+export type SkillState = 'missing' | 'current' | 'different';
+
+export interface AgentSkillStatus {
+  target: 'claude' | 'agents';
+  label: string;
+  path: string;
+  state: SkillState;
+}
+
 export interface McpInfo {
   endpoint: string;
   port: number;

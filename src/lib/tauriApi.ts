@@ -9,6 +9,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
   AccountSnapshot,
+  AgentActivityEntry,
+  AgentControls,
+  AgentSkillStatus,
   AdminCheck,
   AdminDevices,
   AdminSettings,
@@ -371,8 +374,39 @@ export async function mcpLocalCall(method: string, params?: unknown): Promise<un
 
 /** The tools the MCP server offers, straight from the Rust side so the page never keeps its own copy. */
 export async function listMcpTools(): Promise<McpTool[]> {
-  if (isTauri()) return (await invoke<{ tools: McpTool[] }>('mcp_local_call', { method: 'tools/list' })).tools;
+  // All tools, including any switched off, so the page can switch them back on.
+  if (isTauri()) return invoke<McpTool[]>('list_all_mcp_tools');
   return (await mock()).mockMcpTools();
+}
+
+export async function getAgentControls(): Promise<AgentControls> {
+  if (isTauri()) return invoke<AgentControls>('get_agent_controls');
+  return (await mock()).mockAgentControls();
+}
+
+export async function setAgentControls(controls: AgentControls): Promise<AgentControls> {
+  if (isTauri()) return invoke<AgentControls>('set_agent_controls', { readOnly: controls.read_only, disabledTools: controls.disabled_tools });
+  return (await mock()).mockSetAgentControls(controls);
+}
+
+export async function getAgentActivity(limit = 50): Promise<AgentActivityEntry[]> {
+  if (isTauri()) return invoke<AgentActivityEntry[]>('get_agent_activity', { limit });
+  return (await mock()).mockAgentActivity();
+}
+
+export async function clearAgentActivity(): Promise<void> {
+  if (isTauri()) return invoke<void>('clear_agent_activity');
+  (await mock()).mockClearAgentActivity();
+}
+
+export async function getAgentSkillStatus(): Promise<AgentSkillStatus[]> {
+  if (isTauri()) return invoke<AgentSkillStatus[]>('get_agent_skill_status');
+  return (await mock()).mockSkillStatus();
+}
+
+export async function installAgentSkill(target: AgentSkillStatus['target']): Promise<AgentSkillStatus[]> {
+  if (isTauri()) return invoke<AgentSkillStatus[]>('install_agent_skill', { target });
+  return (await mock()).mockInstallSkill(target);
 }
 
 export async function getDebugLogs(): Promise<LogEntry[]> {

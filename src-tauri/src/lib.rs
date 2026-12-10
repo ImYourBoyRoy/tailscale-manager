@@ -11,6 +11,8 @@ mod accounts;
 mod admin;
 mod admin_logic;
 mod admin_store;
+mod agent_activity;
+mod agent_controls;
 mod agent_tools;
 mod app_update;
 mod bugreport;
@@ -27,6 +29,7 @@ mod favorites;
 mod fake_http;
 mod insights;
 mod localapi;
+mod mcp_guide;
 mod mcp_server;
 mod monitor;
 mod operator;
@@ -61,6 +64,9 @@ pub fn run_mcp_stdio() -> std::io::Result<()> {
         let logger = DebugLogger::new(200);
         // The admin layer needs the app data folder and the keychain; without them the tools say so.
         let mut state = McpState::new(logger.clone(), None);
+        if let Some(dir) = admin_store::default_data_dir() {
+            state = state.with_agent_files(dir);
+        }
         if let Ok(hub) = admin::AdminHub::headless(logger) {
             state = state.with_admin(admin::AgentAdmin::new(std::sync::Arc::new(hub)));
         }
@@ -168,6 +174,13 @@ pub fn run() {
             commands::get_debug_logs,
             commands::clear_debug_logs,
             commands::get_mcp_info,
+            commands::list_all_mcp_tools,
+            commands::get_agent_controls,
+            commands::set_agent_controls,
+            commands::get_agent_activity,
+            commands::clear_agent_activity,
+            commands::get_agent_skill_status,
+            commands::install_agent_skill,
             commands::mcp_local_call,
             commands::get_dns_status,
             commands::dns_query,
@@ -200,6 +213,9 @@ pub fn run() {
 
             // MCP server (loopback, token-protected). A taken port is surfaced in the setup check, not fatal.
             let mut mcp_state = McpState::new(state.logger.clone(), handle.path().app_config_dir().ok());
+            if let Ok(dir) = handle.path().app_data_dir() {
+                mcp_state = mcp_state.with_agent_files(dir);
+            }
 
             // Admin layer (Tailscale API with a separate admin credential, opt-in per account). The
             // window gets the full hub; MCP gets only the agent-safe wrapper.

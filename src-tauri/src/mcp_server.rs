@@ -13,8 +13,11 @@
 
 use crate::admin::AgentAdmin;
 use crate::admin_logic;
+use crate::agent_activity::{self, ActivityLog};
+use crate::agent_controls::{self, ControlStore};
 use crate::agent_tools;
 use crate::debug_logger::{DebugLogger, LogLevel};
+use crate::mcp_guide;
 use crate::tailscale::{TailscaleCli, TailscaleUpOptions};
 use axum::{
     Json, Router,
@@ -35,7 +38,7 @@ const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROTOCOL_VERSION: &str = "2025-06-18";
 
 /// Tool names split by their `readOnlyHint`, read from the one real tool list so this summary cannot drift.
-fn tool_names(read_only: bool) -> Vec<String> {
+pub(crate) fn tool_names(read_only: bool) -> Vec<String> {
     tool_definitions()
         .as_array()
         .map(|a| a.iter().filter(|t| t["annotations"]["readOnlyHint"] == read_only).filter_map(|t| t["name"].as_str().map(str::to_string)).collect())
@@ -56,6 +59,10 @@ pub struct McpState {
     listen: Arc<parking_lot::Mutex<ListenStatus>>,
     /// The agent-facing admin layer (absent when it cannot be set up, e.g. no app data folder).
     admin: Option<AgentAdmin>,
+    /// What the person allows agents to do (read-only mode, switched-off tools).
+    controls: ControlStore,
+    /// A short record of what agents did.
+    activity: ActivityLog,
 }
 
 impl McpState {
@@ -66,7 +73,24 @@ impl McpState {
             token: Arc::new(token),
             listen: Arc::new(parking_lot::Mutex::new(ListenStatus::default())),
             admin: None,
+            controls: ControlStore::new(None),
+            activity: ActivityLog::new(None),
         }
+    }
+
+    /// Stores the agent controls and activity record in `dir` (the app data folder, shared with a `--mcp-stdio` process).
+    pub fn with_agent_files(mut self, dir: PathBuf) -> Self {
+        self.controls = ControlStore::new(Some(dir.join("agent-controls.json")));
+        self.activity = ActivityLog::new(Some(dir.join("agent-activity.jsonl")));
+        self
+    }
+
+    pub fn controls(&self) -> &ControlStore {
+        &self.controls
+    }
+
+    pub fn activity(&self) -> &ActivityLog {
+        &self.activity
     }
 
     /// Attaches the admin layer (what an agent may do through the Tailscale API; see `admin.rs`).
@@ -384,12 +408,16 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str], rea
     })
 }
 
-fn tool_definitions() -> Value {
+/// Every tool the server has, whatever the controls allow (the app page lists all of them to switch on and off).
+pub(crate) fn tool_definitions() -> Value {
     json!([
         tool("get_status", "Get current Tailscale status, local IPs, active tailnet, and account details", json!({}), &[], true),
         tool("list_peers", "List all devices in the Tailnet with online status, IPs, OS, and key expiry", json!({}), &[], true),
         tool("run_netcheck", "Perform network latency and DERP relay diagnostic check", json!({}), &[], true),
         tool("get_logs", "Retrieve recent debug and query logs from the manager", json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }), &[], true),
+        tool("run_diagnostics", "Setup check of this computer: is the Tailscale command found, is the daemon running, is the user allowed to control it, is the client recent enough, and how to fix each problem. Read-only.", json!({}), &[], true),
+        tool("get_derp_regions", "Tailscale relay (DERP) regions with the latency from this device to each, nearest first. Read-only.", json!({}), &[], true),
+        tool("get_lock_status", "Whether Tailnet Lock is enabled for this tailnet and this device's lock state (tailscale lock status). Read-only.", json!({}), &[], true),
         tool("list_accounts", "List the Tailscale accounts signed in on this device (id, tailnet, login, which one is active)", json!({}), &[], true),
         tool(
             "get_prefs",
@@ -595,6 +623,15 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
             let start = logs.len().saturating_sub(limit);
             Ok(text_result(pretty(&logs[start..])))
         }
+        "run_diagnostics" => {
+            // The keychain is only probed by the app window; leave that check out rather than report it falsely.
+            let mut d = crate::diagnostics::run(None, &state.logger, state.listen_status(), None).await;
+            d.checks.retain(|c| c.id != "keychain");
+            d.overall = crate::diagnostics::worst(&d.checks);
+            Ok(text_result(pretty(&d)))
+        }
+        "get_derp_regions" => TailscaleCli::get_derp_regions(None, &state.logger).await.map(|r| text_result(pretty(&r))),
+        "get_lock_status" => TailscaleCli::lock_status(None, &state.logger).await.map(|t| text_result(t.trim().to_string())),
         "get_prefs" => TailscaleCli::get_prefs(None, &state.logger)
             .await
             .map(|p| text_result(pretty(&agent_tools::prefs_view(&p)))),
@@ -763,8 +800,75 @@ fn err_response(id: Value, code: i64, message: String) -> JsonRpcResponse {
     }
 }
 
+/// Whether a tool changes anything (`None` for a name that is not a tool).
+fn tool_is_write(name: &str) -> Option<bool> {
+    tool_definitions()
+        .as_array()?
+        .iter()
+        .find(|t| t["name"] == name)
+        .map(|t| t["annotations"]["readOnlyHint"] != true)
+}
+
+/// Runs one tool under the person's controls and, when `record` is set, notes it in the activity record.
+/// Refusals come back as tool errors so an agent reads them like any other failure.
+async fn run_tool(state: &McpState, name: &str, args: &Value, record: bool) -> Result<Value, String> {
+    let started_write = tool_is_write(name);
+    let write = started_write.unwrap_or(false);
+    let outcome = match started_write {
+        None => Err(format!("Unknown tool: {name}")),
+        Some(w) => match agent_controls::check(&state.controls.get(), name, w) {
+            Err(why) => {
+                note_activity(state, record, name, write, agent_activity::Outcome::Blocked, args, &why);
+                return Err(why);
+            }
+            Ok(()) => call_tool(state, name, args).await,
+        },
+    };
+    match &outcome {
+        Ok(_) => note_activity(state, record, name, write, agent_activity::Outcome::Ok, args, ""),
+        Err(e) => note_activity(state, record, name, write, agent_activity::Outcome::Error, args, e),
+    }
+    outcome
+}
+
+fn note_activity(state: &McpState, record: bool, tool: &str, write: bool, outcome: agent_activity::Outcome, args: &Value, note: &str) {
+    if !record {
+        return;
+    }
+    state.activity.record(&agent_activity::Entry {
+        time_ms: agent_activity::now_ms(),
+        tool: tool.to_string(),
+        write,
+        outcome,
+        arg_names: agent_activity::arg_names(args),
+        note: agent_activity::short_note(note),
+    });
+}
+
+/// The tool list an agent sees: everything the controls allow.
+fn visible_tools(state: &McpState) -> Value {
+    let controls = state.controls.get();
+    let all = tool_definitions();
+    let kept: Vec<Value> = all
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter(|t| agent_controls::visible(&controls, t["name"].as_str().unwrap_or(""), t["annotations"]["readOnlyHint"] != true))
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default();
+    Value::Array(kept)
+}
+
 /// Handles one JSON-RPC request. Returns `None` for notifications (no `id`, no reply expected).
 pub async fn dispatch(state: &McpState, req: JsonRpcRequest) -> Option<JsonRpcResponse> {
+    dispatch_with(state, req, true).await
+}
+
+/// Like `dispatch`; `record` says whether tool calls go into the agent activity record. The in-app tool
+/// tester passes false: its calls are the person's own, not an agent's.
+pub async fn dispatch_with(state: &McpState, req: JsonRpcRequest, record: bool) -> Option<JsonRpcResponse> {
     let is_notification = req.id.is_none();
     let id = req.id.clone().unwrap_or(Value::Null);
 
@@ -772,29 +876,57 @@ pub async fn dispatch(state: &McpState, req: JsonRpcRequest) -> Option<JsonRpcRe
         return None;
     }
 
+    let params = req.params.clone().unwrap_or(json!({}));
     let response = match req.method.as_str() {
         "initialize" => ok_response(
             id,
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "tailscale-manager", "version": SERVER_VERSION }
+                "capabilities": {
+                    "tools": { "listChanged": false },
+                    "resources": { "subscribe": false, "listChanged": false },
+                    "prompts": { "listChanged": false }
+                },
+                "serverInfo": { "name": "tailscale-manager", "version": SERVER_VERSION },
+                "instructions": mcp_guide::INSTRUCTIONS
             }),
         ),
         "ping" => ok_response(id, json!({})),
-        "tools/list" => ok_response(id, json!({ "tools": tool_definitions() })),
+        "tools/list" => ok_response(id, json!({ "tools": visible_tools(state) })),
         "tools/call" => {
-            let params = req.params.clone().unwrap_or(json!({}));
             let tool_name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let arguments = params.get("arguments").cloned().unwrap_or(json!({}));
 
-            match call_tool(state, tool_name, &arguments).await {
+            match run_tool(state, tool_name, &arguments, record).await {
                 Ok(result) => ok_response(id, result),
                 // Per MCP, tool failures are reported inside a successful result with isError.
-                Err(e) => ok_response(
-                    id,
-                    json!({ "content": [{ "type": "text", "text": e }], "isError": true }),
-                ),
+                Err(e) => ok_response(id, json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+            }
+        }
+        "resources/list" => ok_response(id, mcp_guide::resources_list()),
+        "resources/read" => {
+            let uri = params.get("uri").and_then(|v| v.as_str()).unwrap_or("");
+            match mcp_guide::resource(uri) {
+                None => err_response(id, -32002, format!("Resource not found: {uri}")),
+                Some(r) => {
+                    let text = match r.tool {
+                        None => Ok(mcp_guide::GUIDE.to_string()),
+                        Some(tool) => run_tool(state, tool, &json!({}), record).await.map(|v| v["content"][0]["text"].as_str().unwrap_or("").to_string()),
+                    };
+                    match text {
+                        Ok(text) => ok_response(id, json!({ "contents": [{ "uri": r.uri, "mimeType": r.mime, "text": text }] })),
+                        Err(e) => err_response(id, -32603, e),
+                    }
+                }
+            }
+        }
+        "prompts/list" => ok_response(id, mcp_guide::prompts_list()),
+        "prompts/get" => {
+            let name = params.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let args = params.get("arguments").cloned().unwrap_or(json!({}));
+            match mcp_guide::get_prompt(name, &args) {
+                Ok(v) => ok_response(id, v),
+                Err(e) => err_response(id, -32602, e),
             }
         }
         other => err_response(id, -32601, format!("Unsupported JSON-RPC method: {}", other)),
@@ -887,6 +1019,80 @@ mod tests {
             let schema = t["inputSchema"].to_string().to_lowercase();
             assert!(!schema.contains("funnel") && !schema.contains("public"), "{name} must not take a funnel/public argument");
         }
+    }
+
+    fn rpc(method: &str, params: Value) -> JsonRpcRequest {
+        JsonRpcRequest { jsonrpc: Some("2.0".to_string()), id: Some(json!(1)), method: method.to_string(), params: Some(params) }
+    }
+
+    fn temp_state(tag: &str) -> (McpState, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("tsm-mcp-{}-{}", std::process::id(), tag));
+        let _ = std::fs::remove_dir_all(&dir);
+        (McpState::new(DebugLogger::new(10), None).with_agent_files(dir.clone()), dir)
+    }
+
+    #[tokio::test]
+    async fn initialize_carries_instructions_and_advertises_resources_and_prompts() {
+        let state = McpState::new(DebugLogger::new(10), None);
+        let r = dispatch(&state, rpc("initialize", json!({}))).await.unwrap().result.unwrap();
+        assert!(r["instructions"].as_str().unwrap().contains("Read before you write"));
+        assert!(r["capabilities"]["resources"].is_object() && r["capabilities"]["prompts"].is_object());
+        let res = dispatch(&state, rpc("resources/list", json!({}))).await.unwrap().result.unwrap();
+        assert!(res["resources"].as_array().unwrap().iter().any(|x| x["uri"] == "tailscale://guide"));
+        let read = dispatch(&state, rpc("resources/read", json!({"uri": "tailscale://guide"}))).await.unwrap().result.unwrap();
+        assert!(read["contents"][0]["text"].as_str().unwrap().contains("## Workflows"));
+        let missing = dispatch(&state, rpc("resources/read", json!({"uri": "file:///etc/passwd"}))).await.unwrap();
+        assert_eq!(missing.error.unwrap()["code"], -32002);
+        let p = dispatch(&state, rpc("prompts/list", json!({}))).await.unwrap().result.unwrap();
+        assert_eq!(p["prompts"].as_array().unwrap().len(), 5);
+        let bad = dispatch(&state, rpc("prompts/get", json!({"name": "advertise_subnet_route", "arguments": {"cidr": "nope"}}))).await.unwrap();
+        assert_eq!(bad.error.unwrap()["code"], -32602);
+    }
+
+    #[tokio::test]
+    async fn read_only_mode_hides_and_refuses_write_tools_and_everything_is_recorded() {
+        let (state, dir) = temp_state("readonly");
+        state.controls().set(agent_controls::AgentControls { read_only: true, disabled_tools: ["whois".to_string()].into() }).unwrap();
+        let list = dispatch(&state, rpc("tools/list", json!({}))).await.unwrap().result.unwrap();
+        let names: Vec<&str> = list["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+        assert!(names.contains(&"get_status") && names.contains(&"ping"));
+        assert!(!names.contains(&"set_prefs") && !names.contains(&"connect") && !names.contains(&"approve_routes"), "writes hidden: {names:?}");
+        assert!(!names.contains(&"whois"), "switched-off tool hidden");
+
+        let r = dispatch(&state, rpc("tools/call", json!({"name": "set_prefs", "arguments": {"shields_up": true}}))).await.unwrap().result.unwrap();
+        assert_eq!(r["isError"], true);
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("Read-only mode"));
+        let r = dispatch(&state, rpc("tools/call", json!({"name": "whois", "arguments": {"target": "100.64.0.1"}}))).await.unwrap().result.unwrap();
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("switched off"));
+        let r = dispatch(&state, rpc("tools/call", json!({"name": "no_such_tool", "arguments": {}}))).await.unwrap().result.unwrap();
+        assert_eq!(r["isError"], true);
+
+        let log = state.activity().recent(10);
+        assert_eq!(log.len(), 3);
+        assert!(log.iter().any(|e| e.tool == "set_prefs" && e.write && e.outcome == agent_activity::Outcome::Blocked && e.arg_names == vec!["shields_up"]));
+        assert!(log.iter().any(|e| e.tool == "whois" && e.outcome == agent_activity::Outcome::Blocked));
+        let raw = std::fs::read_to_string(dir.join("agent-activity.jsonl")).unwrap();
+        assert!(!raw.contains("100.64.0.1"), "argument values are never recorded");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_in_app_tester_obeys_the_controls_but_is_not_recorded_as_an_agent() {
+        let (state, dir) = temp_state("tester");
+        state.controls().set(agent_controls::AgentControls { read_only: true, ..Default::default() }).unwrap();
+        let r = dispatch_with(&state, rpc("tools/call", json!({"name": "disconnect", "arguments": {}})), false).await.unwrap().result.unwrap();
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("Read-only mode"));
+        assert!(state.activity().recent(10).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_diagnostics_summary_ignores_the_keychain_check_it_cannot_run() {
+        // run_diagnostics drops the keychain check; the worst-state helper must match what remains.
+        let mk = |id: &str, state| crate::diagnostics::Check { id: id.into(), title: String::new(), state, detail: String::new(), fix: None, link: None };
+        let checks = vec![mk("cli", crate::diagnostics::CheckState::Ok), mk("daemon", crate::diagnostics::CheckState::Warn)];
+        assert_eq!(crate::diagnostics::worst(&checks), crate::diagnostics::CheckState::Warn);
+        assert_eq!(crate::diagnostics::worst(&[]), crate::diagnostics::CheckState::Ok);
     }
 
     #[tokio::test]

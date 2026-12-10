@@ -271,6 +271,17 @@ Nothing in this section has been run against the real Tailscale API; the code is
 - [ ] Confirm with an OAuth client that the token response lists `scope` (the Check button relies on it when present) and note the result.
 - [ ] Linux: with the app closed, `tailscale-manager --mcp-stdio` can read the keychain and use an enabled capability. macOS and Windows: record whether the headless process can reach the keychain item and whether a prompt appears.
 
+## 18. Agent layer (instructions, resources, prompts, controls, skill)
+
+Covered by unit tests against the dispatcher; nothing here has been run with a real agent client.
+
+- [ ] Connect Claude Code (`claude mcp add ...`). `/mcp` shows the server with its tools; the server instructions are visible to the model; ask it to read `tailscale://guide` and it can.
+- [ ] Ask the agent to "diagnose why <device> is slow": it follows the order get_status, ping, run_netcheck, run_diagnostics and changes nothing.
+- [ ] Turn **Read-only mode** on: the agent's next `tools/list` has no write tools (a client may need a reconnect to refresh) and a forced `set_prefs` call comes back refused with the read-only message. Turn it off again.
+- [ ] Switch a single tool off (for example `whois`): it vanishes from the agent's list and a direct call is refused. Do the same through `--mcp-stdio` while the window is open: both honour the same choice.
+- [ ] **Recent activity** shows the calls with the right outcome (Done, Failed, Refused by your settings). Open `agent-activity.jsonl` in the data folder: it is `-rw-------` and holds no device names, addresses or output.
+- [ ] **Teach your agent, Install** writes `SKILL.md` to `~/.claude/skills/tailscale-manager-agent/`; Claude Code lists the skill after a restart. After an app update the card offers **Update** when the guide changed.
+
 ## Result summary (copy into an issue or PR)
 
 | Section | Pass / Fail / N/A | Notes and issue links |
