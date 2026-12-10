@@ -176,10 +176,8 @@ claude mcp add tailscale -- tailscale-manager --mcp-stdio
 
 Tools (the list comes from the server itself, so the AI agents page always matches it):
 
-- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_dns_status`, `dns_query` (name, optional record type), `suggest_exit_node`, `run_netcheck`, `run_diagnostics`, `get_derp_regions`, `get_lock_status`, `get_logs`.
-- Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node` and `set_prefs`.
-- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_serve_config`, `suggest_exit_node`, `run_netcheck`, `get_logs`.
-- Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy` and `serve_remove`.
+- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_serve_config`, `get_dns_status`, `dns_query` (name, optional record type), `suggest_exit_node`, `run_netcheck`, `run_diagnostics`, `get_derp_regions`, `get_lock_status`, `get_logs`, and, when admin access is enabled for an account, `list_admin_devices`, `get_policy` and `validate_policy`.
+- Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy` and `serve_remove`, plus `approve_routes` and `propose_policy` (admin access, see below).
 
 ### What agents are told, and what you control
 
@@ -193,8 +191,6 @@ Beyond the tool list the server sends agents its own guidance, so a client that 
 On the **AI agents** page you decide what agents may do. **Read-only mode** hides every tool that changes state and refuses it if called; a switch beside each tool turns single tools off. Rust enforces both on every request, from HTTP and from `--mcp-stdio` alike (the choice lives in `agent-controls.json` in the app data folder). **Recent activity** lists what agents did: tool, time and outcome. Only argument *names* are kept, never values or results (`agent-activity.jsonl`, owner-only, newest 300 kept). Calls made with the in-app tester are not counted as agent activity.
 
 `serve_proxy` shares a **local** service (`localhost`, `127.0.0.1` or `[::1]` only) with your tailnet and `serve_remove` stops sharing one entry; `get_serve_config` lists the entries as structured data. Agents cannot turn on Funnel (public internet access), cannot reset everything, cannot overwrite an existing entry, and cannot touch an entry or port that is already public: those are done in the app (see [Sharing](#sharing-serve-and-funnel)).
-- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `suggest_exit_node`, `run_netcheck`, `get_logs`, and, when admin access is enabled for an account, `list_admin_devices`, `get_policy` and `validate_policy`.
-- Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node` and `set_prefs`, plus `approve_routes` and `propose_policy` (admin access, see below).
 
 `set_prefs` changes only a short allow-list on this device: `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes` (the complete list of ranges to advertise; `[]` clears them, and an existing exit-node offer is kept). SSH, the web client, the hostname and update settings are not available to agents. Ranges are validated first (for example `192.168.1.5/24` is refused with the correct network address), the settings are read back afterwards, and anything that did not stick is reported. Routes offered with `set_prefs` still have to be approved: by you in the admin console or the Devices page, or by an agent with `approve_routes` when admin access is on (next section).
 

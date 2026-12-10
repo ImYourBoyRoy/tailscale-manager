@@ -23,6 +23,8 @@ mod credentials;
 mod debug_logger;
 mod diagnostics;
 mod dns;
+#[cfg(test)]
+mod docs_check;
 mod events;
 mod favorites;
 #[cfg(test)]

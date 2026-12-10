@@ -111,5 +111,7 @@ not code-signed, so macOS Gatekeeper and Windows SmartScreen will warn on first 
 - The LocalAPI fast path is designed for Linux: it needs the daemon's Unix socket at `TS_SOCKET` or a standard path; on Windows, and wherever the socket is not found, the CLI is used.
 - Release builds are unsigned (macOS Gatekeeper and Windows SmartScreen will warn).
 
-[Unreleased]: https://github.com/imyourboyroy/tailscale-manager/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/imyourboyroy/tailscale-manager/compare/v1.1.1...HEAD
+[1.1.1]: https://github.com/imyourboyroy/tailscale-manager/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/imyourboyroy/tailscale-manager/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/imyourboyroy/tailscale-manager/releases/tag/v1.0.0
