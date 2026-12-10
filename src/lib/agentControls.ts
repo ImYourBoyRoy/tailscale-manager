@@ -15,7 +15,13 @@ export function setToolEnabled(c: AgentControls, name: string, enabled: boolean)
   return { ...c, disabled_tools: enabled ? rest : [...rest, name].sort() };
 }
 
-export const outcomeLabel = (o: AgentActivityEntry['outcome']): string => (o === 'ok' ? 'Done' : o === 'blocked' ? 'Refused by your settings' : 'Failed');
+const OUTCOME_LABELS: Record<AgentActivityEntry['outcome'], string> = {
+  ok: 'Done',
+  error: 'Failed',
+  blocked: 'Refused by your settings',
+  altered: 'Settings changed outside the app'
+};
+export const outcomeLabel = (o: AgentActivityEntry['outcome']): string => OUTCOME_LABELS[o];
 
 /** `target, limit` or `no arguments`: only argument names are ever recorded, never values. */
 export const argsLabel = (e: AgentActivityEntry): string => (e.arg_names.length ? e.arg_names.join(', ') : 'no arguments');

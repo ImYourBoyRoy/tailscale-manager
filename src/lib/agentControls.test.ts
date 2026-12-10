@@ -27,6 +27,7 @@ describe('agent controls', () => {
     const e: AgentActivityEntry = { time_ms: 0, tool: 'ping', write: false, outcome: 'blocked', arg_names: ['target'], note: '' };
     expect(outcomeLabel(e.outcome)).toMatch(/Refused/);
     expect(outcomeLabel('ok')).toBe('Done');
+    expect(outcomeLabel('altered')).toMatch(/outside the app/);
     expect(argsLabel(e)).toBe('target');
     expect(argsLabel({ ...e, arg_names: [] })).toBe('no arguments');
   });

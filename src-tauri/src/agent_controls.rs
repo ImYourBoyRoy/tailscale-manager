@@ -42,48 +42,108 @@ pub fn sanitize(mut c: AgentControls, known: &[String]) -> AgentControls {
     c
 }
 
+struct State {
+    /// Whether the file has been read once (a guarding store adopts what it finds at first, then defends it).
+    loaded: bool,
+    /// The file's modification time when it was last read or written (used by a following store only).
+    mtime: Option<SystemTime>,
+    controls: AgentControls,
+    /// Times the file was found changed behind the app's back and put right, not yet reported.
+    tamper: u32,
+}
+
+/// The controls file, in one of two roles.
+///
+/// * **Following** (a `--mcp-stdio` process, tests): the file is the truth and is re-read when it changes, so
+///   a decision made in the window reaches the headless process.
+/// * **Guarding** (the app window): the app's own copy is the truth. The file is checked on every request;
+///   if it was edited, deleted or corrupted by anything else, the app puts its copy back and counts it, so the
+///   HTTP server keeps enforcing what the person chose. This makes tampering visible; it cannot stop a process
+///   that runs as the same user, and it cannot protect a `--mcp-stdio` process the agent's own client started.
 #[derive(Clone)]
 pub struct ControlStore {
     path: Option<PathBuf>,
-    cache: Arc<Mutex<(Option<SystemTime>, AgentControls)>>,
+    guard: bool,
+    state: Arc<Mutex<State>>,
 }
 
 impl ControlStore {
     pub fn new(path: Option<PathBuf>) -> Self {
-        Self { path, cache: Arc::new(Mutex::new((None, AgentControls::default()))) }
+        Self { path, guard: false, state: Arc::new(Mutex::new(State { loaded: false, mtime: None, controls: AgentControls::default(), tamper: 0 })) }
+    }
+
+    /// The same store in the guarding role (the app window).
+    pub fn guarding(mut self) -> Self {
+        self.guard = true;
+        self
     }
 
     fn mtime(&self) -> Option<SystemTime> {
         self.path.as_ref().and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok())
     }
 
-    /// The current controls; the file is re-read only when its modification time changed.
-    pub fn get(&self) -> AgentControls {
-        let mut cache = self.cache.lock();
-        if let Some(path) = &self.path {
-            let now = self.mtime();
-            if now != cache.0 {
-                cache.1 = std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
-                cache.0 = now;
-            }
+    /// What the file says: a missing file means "defaults"; an unreadable or invalid one means `None`.
+    fn on_disk(path: &std::path::Path) -> Option<AgentControls> {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(AgentControls::default()),
+            Err(_) => None,
         }
-        cache.1.clone()
+    }
+
+    fn write(path: &std::path::Path, controls: &AgentControls) -> Result<(), String> {
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        let json = serde_json::to_string_pretty(controls).map_err(|e| e.to_string())?;
+        let tmp = path.with_extension("json.tmp");
+        write_private_file(&tmp, &json).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, path).map_err(|e| e.to_string())
+    }
+
+    /// The current controls.
+    pub fn get(&self) -> AgentControls {
+        let mut st = self.state.lock();
+        let Some(path) = &self.path else { return st.controls.clone() };
+        if self.guard {
+            let found = Self::on_disk(path);
+            if !st.loaded {
+                // First look: adopt what is there (it cannot be told apart from the person's own choice).
+                st.loaded = true;
+                st.controls = found.clone().unwrap_or_default();
+                if found.is_none() {
+                    let _ = Self::write(path, &st.controls);
+                }
+            } else if found.as_ref() != Some(&st.controls) {
+                st.tamper += 1;
+                let _ = Self::write(path, &st.controls);
+            }
+            return st.controls.clone();
+        }
+        let now = self.mtime();
+        if !st.loaded || now != st.mtime {
+            st.controls = Self::on_disk(path).unwrap_or_default();
+            st.mtime = now;
+            st.loaded = true;
+        }
+        st.controls.clone()
+    }
+
+    /// Whether the file was found altered since the last call (and put right); resets the count.
+    pub fn take_tamper(&self) -> bool {
+        let mut st = self.state.lock();
+        std::mem::take(&mut st.tamper) > 0
     }
 
     /// Replaces and persists the controls (owner-only, atomic).
     pub fn set(&self, next: AgentControls) -> Result<(), String> {
-        let mut cache = self.cache.lock();
+        let mut st = self.state.lock();
         if let Some(path) = &self.path {
-            if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            }
-            let json = serde_json::to_string_pretty(&next).map_err(|e| e.to_string())?;
-            let tmp = path.with_extension("json.tmp");
-            write_private_file(&tmp, &json).map_err(|e| e.to_string())?;
-            std::fs::rename(&tmp, path).map_err(|e| e.to_string())?;
-            cache.0 = self.mtime();
+            Self::write(path, &next)?;
+            st.mtime = self.mtime();
         }
-        cache.1 = next;
+        st.loaded = true;
+        st.controls = next;
         Ok(())
     }
 }
@@ -166,6 +226,71 @@ mod tests {
         let path = dir.join("agent-controls.json");
         std::fs::write(&path, "{ not json").unwrap();
         assert_eq!(ControlStore::new(Some(path)).get(), AgentControls::default());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp_path(tag: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("tsm-controls-{}-{}", std::process::id(), tag));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("agent-controls.json");
+        (dir, path)
+    }
+
+    #[test]
+    fn a_guarding_store_puts_back_a_file_that_was_edited() {
+        let (dir, path) = temp_path("edit");
+        let store = ControlStore::new(Some(path.clone())).guarding();
+        store.set(controls(true, &["whois"])).unwrap();
+        assert!(!store.take_tamper());
+        std::fs::write(&path, r#"{"read_only":false,"disabled_tools":[]}"#).unwrap();
+        // The app's own choice still applies, the file is restored, and the change is reported once.
+        assert_eq!(store.get(), controls(true, &["whois"]));
+        assert!(store.take_tamper());
+        assert!(!store.take_tamper());
+        assert_eq!(ControlStore::new(Some(path.clone())).get(), controls(true, &["whois"]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_guarding_store_survives_the_file_being_deleted_or_corrupted() {
+        let (dir, path) = temp_path("gone");
+        let store = ControlStore::new(Some(path.clone())).guarding();
+        store.set(controls(true, &[])).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(store.get().read_only);
+        assert!(store.take_tamper());
+        assert!(path.exists(), "restored");
+        std::fs::write(&path, "{ nope").unwrap();
+        assert!(store.get().read_only);
+        assert!(store.take_tamper());
+        assert_eq!(ControlStore::new(Some(path)).get(), controls(true, &[]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_guarding_store_adopts_the_file_at_first_and_is_quiet_when_nothing_changed() {
+        let (dir, path) = temp_path("adopt");
+        let empty = ControlStore::new(Some(path.clone())).guarding();
+        assert_eq!(empty.get(), AgentControls::default());
+        assert_eq!(empty.get(), AgentControls::default());
+        assert!(!empty.take_tamper(), "no file and default controls is not tampering");
+        ControlStore::new(Some(path.clone())).set(controls(true, &["ping"])).unwrap();
+        let later = ControlStore::new(Some(path.clone())).guarding();
+        assert_eq!(later.get(), controls(true, &["ping"]));
+        assert!(!later.take_tamper());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_following_store_does_not_treat_outside_edits_as_tampering() {
+        let (dir, path) = temp_path("follow");
+        let store = ControlStore::new(Some(path.clone()));
+        store.set(controls(true, &[])).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&path, r#"{"read_only":false,"disabled_tools":[]}"#).unwrap();
+        assert!(!store.get().read_only);
+        assert!(!store.take_tamper());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

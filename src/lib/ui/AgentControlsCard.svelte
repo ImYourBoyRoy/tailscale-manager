@@ -22,6 +22,7 @@
     </div>
     <Toggle checked={controls.read_only} label="Read-only mode" disabled={busy} onchange={(v) => onchange({ ...controls, read_only: v })} />
   </div>
+  <p class="hint">A guard rail for well-behaved agents, not a sandbox. An agent that can run commands as you can still use <span class="mono">tailscale</span> directly. To hold back one you do not trust, keep it away from your shell, run it as another user, and limit it with your tailnet's access rules.</p>
   <div class="setting">
     <div class="text">
       <div class="title">Switched-off tools</div>

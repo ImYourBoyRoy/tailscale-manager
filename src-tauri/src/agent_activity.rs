@@ -19,6 +19,8 @@ pub enum Outcome {
     Error,
     /// Refused by the person's own controls (read-only mode or a switched-off tool).
     Blocked,
+    /// The controls file was changed by something other than the app, and the app put its own settings back.
+    Altered,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

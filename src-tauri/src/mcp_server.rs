@@ -85,8 +85,31 @@ impl McpState {
         self
     }
 
+    /// Makes the window's copy of the controls the truth: an outside edit of the file is undone (see `ControlStore`).
+    pub fn guard_controls(mut self) -> Self {
+        self.controls = self.controls.guarding();
+        self
+    }
+
     pub fn controls(&self) -> &ControlStore {
         &self.controls
+    }
+
+    /// The controls to apply right now. When the store found its file altered, that is put in the activity record
+    /// (whether or not this call is itself recorded: the person should hear about it).
+    pub fn controls_now(&self) -> agent_controls::AgentControls {
+        let c = self.controls.get();
+        if self.controls.take_tamper() {
+            self.activity.record(&agent_activity::Entry {
+                time_ms: agent_activity::now_ms(),
+                tool: "agent-controls.json".to_string(),
+                write: false,
+                outcome: agent_activity::Outcome::Altered,
+                arg_names: Vec::new(),
+                note: "The agent settings file was changed outside the app, so the app put its own settings back.".to_string(),
+            });
+        }
+        c
     }
 
     pub fn activity(&self) -> &ActivityLog {
@@ -816,7 +839,7 @@ async fn run_tool(state: &McpState, name: &str, args: &Value, record: bool) -> R
     let write = started_write.unwrap_or(false);
     let outcome = match started_write {
         None => Err(format!("Unknown tool: {name}")),
-        Some(w) => match agent_controls::check(&state.controls.get(), name, w) {
+        Some(w) => match agent_controls::check(&state.controls_now(), name, w) {
             Err(why) => {
                 note_activity(state, record, name, write, agent_activity::Outcome::Blocked, args, &why);
                 return Err(why);
@@ -847,7 +870,7 @@ fn note_activity(state: &McpState, record: bool, tool: &str, write: bool, outcom
 
 /// The tool list an agent sees: everything the controls allow.
 fn visible_tools(state: &McpState) -> Value {
-    let controls = state.controls.get();
+    let controls = state.controls_now();
     let all = tool_definitions();
     let kept: Vec<Value> = all
         .as_array()
@@ -1083,6 +1106,21 @@ mod tests {
         let r = dispatch_with(&state, rpc("tools/call", json!({"name": "disconnect", "arguments": {}})), false).await.unwrap().result.unwrap();
         assert!(r["content"][0]["text"].as_str().unwrap().contains("Read-only mode"));
         assert!(state.activity().recent(10).is_empty());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn the_window_undoes_an_outside_edit_of_the_controls_and_says_so() {
+        let (state, dir) = temp_state("tamper");
+        let state = state.guard_controls();
+        state.controls().set(agent_controls::AgentControls { read_only: true, ..Default::default() }).unwrap();
+        // Something other than the app switches read-only off in the file.
+        std::fs::write(dir.join("agent-controls.json"), r#"{"read_only":false,"disabled_tools":[]}"#).unwrap();
+        let r = dispatch(&state, rpc("tools/call", json!({"name": "set_prefs", "arguments": {"shields_up": true}}))).await.unwrap().result.unwrap();
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("Read-only mode"), "still refused: {r}");
+        let log = state.activity().recent(10);
+        assert!(log.iter().any(|e| e.outcome == agent_activity::Outcome::Altered && e.tool == "agent-controls.json"), "{log:?}");
+        assert!(log.iter().any(|e| e.tool == "set_prefs" && e.outcome == agent_activity::Outcome::Blocked));
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -657,7 +657,7 @@ pub struct AgentControlsView {
 
 #[tauri::command]
 pub fn get_agent_controls(mcp: State<'_, McpState>) -> AgentControlsView {
-    let c = mcp.controls().get();
+    let c = mcp.controls_now();
     AgentControlsView { read_only: c.read_only, disabled_tools: c.disabled_tools.into_iter().collect() }
 }
 

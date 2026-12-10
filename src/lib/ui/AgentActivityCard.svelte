@@ -58,7 +58,7 @@
               <td>
                 <span class="mono">{e.tool}</span>
                 {#if e.write}<span class="badge warn">Changes state</span>{/if}
-                <div class="hint">{argsLabel(e)}</div>
+                {#if e.outcome !== 'altered'}<div class="hint">{argsLabel(e)}</div>{/if}
               </td>
               <td>
                 <span class="badge {e.outcome === 'ok' ? 'ok' : e.outcome === 'blocked' ? 'warn' : 'danger'}">{outcomeLabel(e.outcome)}</span>

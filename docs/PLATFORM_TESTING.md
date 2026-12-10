@@ -278,6 +278,7 @@ Covered by unit tests against the dispatcher; nothing here has been run with a r
 - [ ] Connect Claude Code (`claude mcp add ...`). `/mcp` shows the server with its tools; the server instructions are visible to the model; ask it to read `tailscale://guide` and it can.
 - [ ] Ask the agent to "diagnose why <device> is slow": it follows the order get_status, ping, run_netcheck, run_diagnostics and changes nothing.
 - [ ] Turn **Read-only mode** on: the agent's next `tools/list` has no write tools (a client may need a reconnect to refresh) and a forced `set_prefs` call comes back refused with the read-only message. Turn it off again.
+- [ ] With the window open and read-only on, edit `agent-controls.json` by hand to `{"read_only":false}`: the next agent write is still refused, the file is put back, and Recent activity shows "Settings changed outside the app". Delete the file: same result.
 - [ ] Switch a single tool off (for example `whois`): it vanishes from the agent's list and a direct call is refused. Do the same through `--mcp-stdio` while the window is open: both honour the same choice.
 - [ ] **Recent activity** shows the calls with the right outcome (Done, Failed, Refused by your settings). Open `agent-activity.jsonl` in the data folder: it is `-rw-------` and holds no device names, addresses or output.
 - [ ] **Teach your agent, Install** writes `SKILL.md` to `~/.claude/skills/tailscale-manager-agent/`; Claude Code lists the skill after a restart. After an app update the card offers **Update** when the guide changed.

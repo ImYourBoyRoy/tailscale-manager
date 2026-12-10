@@ -222,7 +222,7 @@ export interface AgentActivityEntry {
   time_ms: number;
   tool: string;
   write: boolean;
-  outcome: 'ok' | 'error' | 'blocked';
+  outcome: 'ok' | 'error' | 'blocked' | 'altered';
   arg_names: string[];
   note: string;
 }

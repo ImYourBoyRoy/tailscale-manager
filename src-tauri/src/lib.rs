@@ -216,7 +216,7 @@ pub fn run() {
             // MCP server (loopback, token-protected). A taken port is surfaced in the setup check, not fatal.
             let mut mcp_state = McpState::new(state.logger.clone(), handle.path().app_config_dir().ok());
             if let Ok(dir) = handle.path().app_data_dir() {
-                mcp_state = mcp_state.with_agent_files(dir);
+                mcp_state = mcp_state.with_agent_files(dir).guard_controls();
             }
 
             // Admin layer (Tailscale API with a separate admin credential, opt-in per account). The

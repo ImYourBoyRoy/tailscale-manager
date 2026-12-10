@@ -99,7 +99,8 @@ design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 - **MCP over stdio** (`tailscale-manager --mcp-stdio`) has no token: it is reachable only by the
   process that launched it and offers the same tools as the HTTP endpoint. Only configure it in
-  clients you trust to run the binary.
+  clients you trust to run the binary. It follows the agent controls file but cannot defend it (see
+  "Agent controls are a guard rail, not a sandbox" below).
 - **Daemon LocalAPI socket.** On Linux the app reads status, preferences and profiles directly
   from `tailscaled`'s Unix socket (`TS_SOCKET`, `/var/run/tailscale/tailscaled.sock` or
   `/run/tailscale/tailscaled.sock`) and listens to its change feed. The client is hand-written and
@@ -131,6 +132,7 @@ design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 | App settings (launch at login, close to tray, notification toggles) | `<config dir>/com.imyourboyroy.tailscale-manager/settings.json` | Owner-only, written atomically. No secrets. |
 | Account labels, live-view on/off flag, and per-account device snapshots (local or read through the API) | `<data dir>/com.imyourboyroy.tailscale-manager/accounts.json` | Owner-only, written atomically. Holds device names and addresses of your own tailnets. Never keys, tokens or passwords. |
 | Optional admin credential (write-capable) and its capability flags | Keychain entry `admin-access\|<account key>`; flags in `accounts.json` | The credential is never a file. Flags are not secrets. |
+| Agent controls (read-only mode, switched-off tools) and the agent activity record | `<data dir>/com.imyourboyroy.tailscale-manager/agent-controls.json`, `agent-activity.jsonl` | Owner-only. No secrets. The activity record keeps the tool, time, outcome and argument *names* only, never values or results; it is trimmed to the last 300 entries. |
 | Pending policy proposal and policy backups | `<data dir>/.../policy-pending.json`, `policy-backups/` | Owner-only; contain policy text. Last 20 backups per account kept. |
 | Theme, last page, sidebar state | Web view local storage | Not sensitive. |
 | Optional Tailscale API credential (live view) | Operating system keychain / Secret Service | Never a file. Removed from the keychain when you turn the live view off. Removing an account from the app also deletes its keychain item and its stored data in `accounts.json`. A Secret Service provider must be running on Linux; macOS may show a keychain access prompt (untested). |
@@ -150,6 +152,18 @@ Off by default. When you enable it for an account, the app holds a **write-capab
 - **Same-user malware is out of scope.** Any process running as you can read the token file, call
   the `tailscale` CLI directly, or drive the app. The token protects against other users and
   against web pages, not against code already running as you.
+- **Agent controls are a guard rail, not a sandbox.** Read-only mode and the per-tool switches
+  (AI agents page) are enforced in Rust on every MCP request, so a well-behaved or mistaken agent
+  cannot use a tool you turned off. They do not stop an agent that can run commands as you: it can
+  call the `tailscale` CLI directly, read the token file, or edit `agent-controls.json`. The app
+  makes that last case visible rather than impossible: while the window is open it keeps its own
+  copy of the controls, checks the file on every request, puts its copy back if the file was edited,
+  deleted or corrupted, and lists "Settings changed outside the app" under Recent activity. It
+  cannot protect a `--mcp-stdio` process that the agent's own client starts (that process reads the
+  file and nothing else), or any moment when the window is closed. To hold back an agent you do
+  not trust: keep it away from your shell and files, run it as a different OS user or in a
+  sandbox, give the admin API only the capabilities you need, and limit it with your tailnet's
+  access rules and tags.
 - **Port squatting.** If another local process binds `127.0.0.1:46382` before the app does, the
   MCP server cannot start (this is logged), and an MCP client configured with the real token
   would send that token to the squatter. Treat an unexpected "failed to bind" log line as a
