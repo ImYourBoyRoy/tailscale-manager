@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { argsLabel, outcomeLabel, setToolEnabled, toolEnabled } from './agentControls';
 import type { AgentActivityEntry, AgentControls } from './types';
 
-const none: AgentControls = { read_only: false, disabled_tools: [] };
+const none: AgentControls = { read_only: false, disabled_tools: [], opt_in_tools: ['send_file'], enabled_tools: [] };
 
 describe('agent controls', () => {
   it('switches a tool off and on without duplicates, keeping the list sorted', () => {
@@ -17,10 +17,18 @@ describe('agent controls', () => {
   });
 
   it('keeps read-only mode when a tool changes and never mutates its input', () => {
-    const base: AgentControls = { read_only: true, disabled_tools: ['ping'] };
+    const base: AgentControls = { ...none, read_only: true, disabled_tools: ['ping'] };
     const next = setToolEnabled(base, 'whois', false);
     expect(next.read_only).toBe(true);
     expect(base.disabled_tools).toEqual(['ping']);
+  });
+
+  it('keeps an opt-in tool off until it is switched on', () => {
+    expect(toolEnabled(none, 'send_file')).toBe(false);
+    const on = setToolEnabled(none, 'send_file', true);
+    expect(toolEnabled(on, 'send_file')).toBe(true);
+    expect(on.disabled_tools).toEqual([]);
+    expect(toolEnabled(setToolEnabled(on, 'send_file', false), 'send_file')).toBe(false);
   });
 
   it('words outcomes and arguments plainly', () => {

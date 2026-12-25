@@ -13,9 +13,11 @@ mod admin_logic;
 mod admin_store;
 mod agent_activity;
 mod agent_controls;
+mod agent_schema;
 mod agent_tools;
 mod app_update;
 mod bugreport;
+mod cli;
 mod clipboard;
 mod commands;
 mod control_server;
@@ -58,9 +60,14 @@ pub struct AppState {
     pub login_child: tokio::sync::Mutex<Option<tokio::process::Child>>,
 }
 
+/// Handles the command line (see `cli.rs`). `None` means: open the window.
+pub fn run_cli(args: &[String]) -> Option<i32> {
+    cli::run(args)
+}
+
 /// Runs the MCP server over stdin/stdout (`tailscale-manager --mcp-stdio`) with no window.
 /// stdout carries protocol messages only.
-pub fn run_mcp_stdio() -> std::io::Result<()> {
+pub(crate) fn run_mcp_stdio() -> std::io::Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
     rt.block_on(async {
         let logger = DebugLogger::new(200);

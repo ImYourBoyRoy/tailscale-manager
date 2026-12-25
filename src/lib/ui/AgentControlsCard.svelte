@@ -26,7 +26,7 @@
   <div class="setting">
     <div class="text">
       <div class="title">Switched-off tools</div>
-      <div class="desc">{off === 0 ? 'Every tool is allowed. Use the switches in the table below to turn single tools off.' : `${off} tool${off === 1 ? ' is' : 's are'} switched off and hidden from agents.`}</div>
+      <div class="desc">{off === 0 ? 'You have not switched any tool off. Use the switches in the table below. Sending files is off until you allow it there.' : `${off} tool${off === 1 ? ' is' : 's are'} switched off and hidden from agents.`}</div>
     </div>
     {#if off > 0}<button class="btn sm" disabled={busy} onclick={() => onchange({ ...controls, disabled_tools: [] })}>Turn all back on</button>{/if}
   </div>

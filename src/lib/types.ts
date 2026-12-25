@@ -221,6 +221,9 @@ export interface McpTool {
 export interface AgentControls {
   read_only: boolean;
   disabled_tools: string[];
+  /** Tools that are off until switched on, and which of them are on. */
+  opt_in_tools: string[];
+  enabled_tools: string[];
 }
 
 export interface AgentActivityEntry {
