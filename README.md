@@ -2,9 +2,19 @@
 
 <h1 align="center">Tailscale Manager</h1>
 
+<p align="center">
+  <a href="https://github.com/imyourboyroy/tailscale-manager/actions/workflows/build-release.yml"><img src="https://github.com/imyourboyroy/tailscale-manager/actions/workflows/build-release.yml/badge.svg?branch=main" alt="CI status"></a>
+  <a href="https://github.com/imyourboyroy/tailscale-manager/releases/latest"><img src="https://img.shields.io/github/v/release/imyourboyroy/tailscale-manager" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="MIT license"></a>
+</p>
+
 A fast, native-feeling desktop app that shows what Tailscale's own UI doesn't: **how every device is actually connected** (direct or relayed, which DERP region, how much traffic), key expiry, health warnings, relay latency and the real state of your preferences. It runs on Linux, macOS and Windows, and embeds an [MCP](https://modelcontextprotocol.io) server so AI agents can inspect and control your tailnet.
 
 > Unofficial. Not affiliated with or endorsed by Tailscale Inc. It drives the official `tailscale` CLI that you already have installed.
+
+**Status:** actively developed. It has been partly tested by hand on Linux; macOS and Windows are built and unit-tested in CI but have had no hands-on testing yet. [What has been tested](docs/SUPPORT_MATRIX.md) is listed honestly, and reports are welcome.
+
+**Contents:** [Install](#install) · [Features](#features) · [Troubleshooting](#troubleshooting) · [Sharing](#sharing-serve-and-funnel) · [AI agents and security](#security) · [Admin access](#admin-access) · [Headscale](#headscale--custom-control-server) · [Build from source](#build-from-source) · [Development](#development) · [Changelog](CHANGELOG.md)
 
 ## Screenshots
 
@@ -16,6 +26,8 @@ All screenshots use a fictional tailnet.
 
 ![Accounts page in the dark theme](docs/images/accounts-dark.png)
 
+![AI agents page in the light theme](docs/images/agents-light.png)
+
 ## Features
 
 - **Overview**: devices online, direct vs. relayed paths, exit node, key expiry, health warnings, busiest connections.
@@ -24,19 +36,18 @@ All screenshots use a fictional tailnet.
 - **Settings**: toggles read the *live* preferences (`tailscale debug prefs`) and apply instantly with `tailscale set`: DNS, accept subnet routes, shields up, SSH, exit-node advertising, advertised subnet routes, web client, auto-update, hostname. Serve / Funnel / Tailnet Lock status.
 - **Network**: UDP / IPv4 / IPv6 / NAT diagnostics and relay latency with real region names from the live DERP map. A **DNS** card shows whether this device uses Tailscale DNS, MagicDNS and its suffix, resolvers, split-DNS routes, fallback resolvers and search domains (from `tailscale dns status`), plus a small tester that looks up a name through Tailscale's resolver (`tailscale dns query`). Both are read-only; if a future client prints a format the app does not recognise, the card shows the raw text instead of failing.
 - **Sharing** (see [below](#sharing-serve-and-funnel)): list, add and remove what this device shares with Tailscale Serve, reset everything, and (with a confirmation that names the public address) switch Funnel for an entry.
-- **Network**: UDP / IPv4 / IPv6 / NAT diagnostics and relay latency with real region names from the live DERP map.
 - **Multiple accounts**: stay signed in to several Tailscale accounts and switch between them in one click (top-bar menu or the Accounts page). Add an account without signing out of the current one, give accounts friendly names, remove or sign out. Tailscale connects **one account at a time**; Tailscale itself remembers each sign-in, so switching never asks for a password. The Devices page can show **all accounts** side by side: the connected account live, the others from a snapshot taken while they were active (clearly marked, with its age).
 - **Live view of other accounts** (optional): to see another account's devices live without switching to it, you create a **read-only** credential yourself in that account's admin console (an API access token, or an OAuth client with only the `devices:core:read` scope) and paste it in the Accounts page. It is checked against the Tailscale API and stored only in your operating system's keychain; `accounts.json` records just an on/off flag. Without a credential the other accounts keep showing snapshots. This feature has not yet been tested on real hardware.
 - **Custom control server (Headscale and similar)**: **Add account → Advanced: control server** signs in with `tailscale login --login-server=<url>`. See [Headscale / custom control server](#headscale--custom-control-server) for what is and is not supported.
 - **Bug report ID**: **Updates → Create bug report** runs `tailscale bugreport` after an explicit confirmation that explains what it does, and gives you the ID to copy for Tailscale support.
 - **Admin access** (optional, off by default): manage a tailnet through the Tailscale API, for any signed-in account, connected or not. You give each account its own **write-capable** credential (an OAuth client with only the scopes you need is recommended; an API access token also works) and switch on capabilities one by one: read devices, routes and policy; approve routes; propose policy changes; device management. The credential is separate from the read-only live-view credential and lives only in the OS keychain. The Devices details dialog shows advertised versus approved subnet routes and exit-node routes with an **Approve** button; the **Policy** page shows the access-control policy, validates it against Tailscale, and holds a change proposed by an AI agent as a diff you approve or reject. Authorize, expire, delete and tag devices and create auth keys are available in this window only. None of this has been exercised against the real Tailscale API yet (see [Admin access](#admin-access)).
-- **Updates**: Tailscale Manager updates itself (see [In-app updates](#in-app-updates)); the same page checks the Tailscale client against apt / Homebrew / winget. Operator permission (Linux) and admin-console shortcuts live on the Accounts and Devices pages.
+- **Updates**: Tailscale Manager updates itself (see [In-app updates](#in-app-updates)); the same page checks the Tailscale client and says who manages it. It can upgrade a client installed with APT, DNF, Zypper, Homebrew (formula) or winget; for pacman, the Homebrew cask, the App Store and anything else it shows the exact step to take instead. It never offers a downgrade. Operator permission (Linux) and admin-console shortcuts live on the Accounts and Devices pages.
 - **Setup check**: when Tailscale is missing, stopped, signed out, too old or the Linux operator permission is absent, the app says so in plain words with the fix (also under Updates).
 - **Taildrop inbox awareness**: files sent to this device are detected and announced (desktop notification, tray entry **Receive N waiting files**, a count on **Receive files**); nothing is received until you choose to. Toggle under Settings, This app, Notifications.
 - **Devices conveniences**: star favourite devices (listed first), filter chips with counts (All, Online, Offline, Exit nodes, Subnet routers, Tagged), and a row menu with **Copy SSH command** (for devices running Tailscale SSH), Copy IP and Ping. The command palette (`Ctrl/⌘ K`) also pings, copies, sends files to and picks exit nodes by device name.
 - **Tray / menu bar** with a status-aware icon (connected, off, needs attention), tooltip, and a menu to connect / disconnect, pick or stop an exit node (suggested node first), copy this device's IP, receive waiting Taildrop files and switch account. Optional launch at login, start in the tray and close to tray (Settings → This app). A second launch just focuses the running window.
 - **Desktop notifications** (all configurable): a key about to expire, Tailscale connecting / disconnecting, the exit node going offline, optionally devices coming and going. One shared background monitor polls Tailscale (fast while the window is visible, slow in the tray), so nothing else hits the CLI.
-- Light and dark themes that follow your OS. Keyboard: `Ctrl/⌘ K` command palette, `Ctrl/⌘ 1–9` switch pages, `/` searches devices, ``Ctrl/⌘ ` `` toggles the debug console.
+- Light and dark themes that follow your OS. Keyboard: `Ctrl/⌘ K` command palette, `Ctrl/⌘ 1–9` and `0` switch pages, `/` searches devices, ``Ctrl/⌘ ` `` toggles the debug console.
 - **AI agents**: local MCP server over HTTP with bearer-token auth, or headless over stdio with `tailscale-manager --mcp-stdio` (see [Security](#security)).
 
 ## Headscale / custom control server
@@ -54,7 +65,7 @@ Self-hosters can sign in to a control server other than Tailscale's, such as [He
 
 Requirements: the [Tailscale client](https://tailscale.com/download) installed (signed in or not); macOS 13+, Windows 10+ (WebView2), or Linux with WebKitGTK 4.1. The UI is written for older WebViews (Safari 15-class) as well; see [docs/SUPPORT_MATRIX.md](docs/SUPPORT_MATRIX.md) for what has and has not been tested.
 
-Builds are unsigned: on macOS right-click → Open the first time; Windows SmartScreen may warn.
+Builds are not code-signed, so macOS and Windows warn the first time; see [Troubleshooting](#troubleshooting).
 
 ### Linux
 
@@ -104,16 +115,6 @@ On Linux the directories are `~/.config` and `~/.local/share`. Removing the app 
 
 ### Build from source
 
-Maintainer native builds should run on the sibling Remote_Build server through
-a reviewed Tailscale Manager task template. The live Remote_Build MCP project
-list checked 2026-12-08 contains no Tailscale Manager project, so do not upload
-the checkout or use a guessed remote task. The commands below are a manual
-developer fallback, not a routine build loop. Keep the
-exact project cache warm across ordinary changes; request a cold build only
-after toolchain/lockfile changes, a cache fault, the configured cache
-threshold, or for release acceptance. Preserve release bundles and the local
-app binary before any target-cache cleanup.
-
 Prerequisites: Node.js 26+ (current LTS), a stable Rust toolchain, and on Linux the Tauri system packages:
 
 ```bash
@@ -128,6 +129,24 @@ npm run build:app      # single release binary at ./app/tailscale-manager
 ```
 
 `npm run dev` serves the UI alone in a browser with a **fictional tailnet** (no Tailscale needed), which is handy for UI work.
+
+## Troubleshooting
+
+Start with **Updates → Setup check**: it names the problem and the fix. The **debug console** (``Ctrl/⌘ ` ``) shows every command the app ran and what came back.
+
+| What you see | What to do |
+| --- | --- |
+| "Could not run tailscale" although it is installed | The app looks in the standard install locations and on `PATH`. Install the client from [tailscale.com/download](https://tailscale.com/download), or on Linux link your binary to `/usr/local/bin/tailscale`. |
+| Linux: switches ask for a password or say access is denied | **Accounts → Permissions → Grant** makes your user the Tailscale operator (once). If no prompt appears, your desktop has no polkit agent; run `sudo tailscale set --operator=$USER` in a terminal. |
+| Linux: no tray icon on GNOME | GNOME needs the *AppIndicator and KStatusNotifierItem Support* extension. Leave **Close to tray** off without it. |
+| Linux: the AppImage does not start | Some distributions no longer ship FUSE 2. Run it with `--appimage-extract-and-run`, or use the `.deb` / `.rpm`. |
+| macOS: "cannot be opened" | Builds are not notarised. Try to open it once, then allow it under **System Settings → Privacy & Security → Open Anyway**. |
+| Windows: SmartScreen warns | Builds are not signed. Check that the file came from this repository's Releases, then **More info → Run anyway**. |
+| Settings switches are greyed out | The app could not read this device's preferences, so it does not guess. Press **Try again** on the page; the debug console has the reason. |
+| AI agents: "Not listening" | Another program is using port 46382. Close it; the app retries every 10 seconds, no restart needed. |
+| AI agents: `401 Unauthorized` | The token was replaced or not set in that terminal. Copy the token command from the AI agents page again. |
+
+Still stuck? [Open an issue](https://github.com/imyourboyroy/tailscale-manager/issues) with the debug console output. Remove device names, addresses and keys first.
 
 ## Sharing (Serve and Funnel)
 
@@ -156,23 +175,35 @@ The MCP server can reconfigure your VPN, so it is locked down:
 
 The bug-report helper is deliberately not an MCP tool: it marks diagnostic logs that Tailscale can read, so it only runs from a click in the app.
 
-Anyone holding the token can use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`), so treat it like a password.
-Anyone holding the token can use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy`, `serve_remove`), so treat it like a password.
-Anyone holding the token can use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, and, only for accounts where you switched the capability on, `approve_routes` and `propose_policy`), so treat it like a password.
+Anyone holding the token can use every tool you have not switched off, including the ones that change state (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy`, `serve_remove` and, only for accounts where you enabled the capability, `approve_routes` and `propose_policy`). Treat it like a password. If it may have leaked, press **Replace** next to it on the AI agents page: the old token stops working at once.
 
 ### Connect Claude Code
 
+The **AI agents** page shows these commands ready to copy, written for your operating system's shell.
+
+Linux and macOS:
+
 ```bash
-export TAILSCALE_MANAGER_MCP_TOKEN=<token from the AI agents page>
+export TAILSCALE_MANAGER_MCP_TOKEN='<token from the AI agents page>'
 claude mcp add --transport http tailscale http://127.0.0.1:46382/mcp \
   --header "Authorization: Bearer $TAILSCALE_MANAGER_MCP_TOKEN"
 ```
 
-Or let the client start the server itself, with no token and no window (Linux and macOS; a Windows release build has no console, so use HTTP there):
+Windows (PowerShell):
+
+```powershell
+$env:TAILSCALE_MANAGER_MCP_TOKEN = '<token from the AI agents page>'
+claude mcp add --transport http tailscale http://127.0.0.1:46382/mcp `
+  --header "Authorization: Bearer $env:TAILSCALE_MANAGER_MCP_TOKEN"
+```
+
+Or let the client start the server itself, with no token and no window:
 
 ```bash
-claude mcp add tailscale -- tailscale-manager --mcp-stdio
+claude mcp add tailscale -- <path to tailscale-manager> --mcp-stdio
 ```
+
+`tailscale-manager` is on your `PATH` only after a `.deb` or `.rpm` install (or a source install, if `~/.local/bin` is on it). For an AppImage, macOS or Windows use the full path; the AI agents page fills it in. CI starts the built program this way on Linux, macOS and Windows.
 
 Tools (the list comes from the server itself, so the AI agents page always matches it):
 
@@ -235,7 +266,7 @@ cargo check --manifest-path src-tauri/Cargo.toml --all-targets --all-features
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets --all-features -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml
 npm run check      # design-token guard + version agreement + svelte-check
-npm test           # vitest (presentation helpers)
+npm test           # vitest (presentation helpers, agent commands)
 npm run build
 node scripts/wcag_auditor/wcag-auditor.mjs ./src
 cargo test --manifest-path src-tauri/Cargo.toml -- --ignored   # live tests against your real tailnet

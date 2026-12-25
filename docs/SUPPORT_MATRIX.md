@@ -10,7 +10,7 @@ Status legend used throughout:
 - **Untested**: compiles in CI (or is expected to), never run on real hardware.
 - **Implemented in code**: the code path exists and passes unit tests and CI; it says nothing about behaviour on that OS.
 
-Last reviewed: 2026-12-04, against the source tree.
+Last reviewed: 2026-12-25, against the source tree.
 
 ## Operating systems and web views
 
@@ -24,8 +24,8 @@ Notes:
 
 - **CSS and older web views.** The design tokens in `src/styles/tokens.css` deliberately avoid `light-dark()` (the dark palette is declared twice, for the media query and for the manual theme attribute) and `src/lib/collections.ts` avoids newer array methods, so that older WebViews work. That the interface renders correctly in Safari 15-class WebKit has not been verified on real hardware.
 - **Linux binaries are built on Ubuntu 26.04 runners.** They may require a newer glibc and WebKitGTK than older distributions provide. Untested on other distributions; the AppImage and the source installer are the fallbacks.
-- **Builds are unsigned.** macOS Gatekeeper (right-click, Open) and Windows SmartScreen will warn.
-- **CI coverage.** Clippy and the Rust tests run on Linux, macOS and Windows runners on every push; that proves the code compiles and the unit tests pass there, not that the app behaves correctly on those systems.
+- **Builds are unsigned.** macOS Gatekeeper (System Settings, Privacy & Security, Open Anyway) and Windows SmartScreen will warn.
+- **CI coverage.** Clippy and the Rust tests run on Linux, macOS and Windows runners on every push; and the built program is started with `--mcp-stdio` on each; that proves the code compiles, the unit tests pass and the headless server answers there, not that the app behaves correctly on those systems.
 - Wayland and X11 on Linux are both expected to work through GTK; only one session type has been used by the maintainer.
 
 ## Tailscale versions
@@ -36,7 +36,7 @@ Notes:
 | `tailscale switch` | Required for multiple accounts. **Alpha**; its output and flags may change. | `switch --list --json` is used first; the text form is the fallback for older clients. If it fails, the Accounts page cannot list profiles, while single-account use is unaffected. |
 | `tailscale set` flags | `--accept-dns`, `--accept-routes`, `--advertise-exit-node`, `--advertise-routes`, `--exit-node`, `--exit-node-allow-lan-access`, `--shields-up`, `--ssh`, `--webclient`, `--update-check`, `--auto-update`, `--hostname`, `--operator` | A flag unknown to an older client makes that toggle fail with the CLI's error message. |
 | Install location | Standard locations only | Linux `/usr/bin`, `/usr/local/bin`, `/bin`; macOS `/usr/local/bin`, `/opt/homebrew/bin`, the app bundle binary; Windows `C:\Program Files\Tailscale` (and the x86 variant). Otherwise `tailscale` must be on `PATH`. |
-| macOS App Store / standalone variants | Untested | These distribute the CLI differently from Homebrew and the open-source `tailscaled`. Whether every command works against each variant has not been verified. |
+| macOS App Store / standalone variants | Untested | These distribute the CLI differently from Homebrew and the open-source `tailscaled`. The CLI inside `Tailscale.app` is started with `TAILSCALE_BE_CLI=1`, so it acts as the command line instead of opening the app. Whether every command works against each variant has not been verified. |
 | Tailscale API (live view) | Public API at `https://api.tailscale.com`, `GET /api/v2/tailnet/-/devices` | A read-only API access token (expires after at most 90 days) or an OAuth client with the `devices:core:read` scope. Not exercised against a real tailnet yet. |
 
 ## Feature requirements
@@ -48,7 +48,7 @@ Notes:
 | Settings toggles, exit nodes, connect and disconnect | **Operator permission** (`tailscale set --operator=<user>`) or root, otherwise the CLI refuses | CLI access as the current user | CLI access as the current user | Linux: partly. Others: no. |
 | Grant operator permission | `pkexec` with a polkit agent (any desktop that provides one) | Not applicable (no operator concept) | Not applicable | Linux: not by a human. |
 | In-app update of Tailscale Manager (Updates page) | AppImage replaces itself; `.deb` / `.rpm` only when the release carries a package for it (administrator prompt) | App bundle replaced in place | Per-user installer, app reopens | Not tested on any OS (download, signature and version checks are tested against a local server on Linux). |
-| Package upgrade (Updates page) | `apt` and `pkexec` (Debian and Ubuntu only) | Homebrew (`brew`) | `winget` and UAC | Not tested on any OS. |
+| Update of the Tailscale client (Updates page) | APT, DNF or Zypper through `pkexec`. pacman, image-based systems and other installs: the version is checked and the step to take is shown | Homebrew formula. Homebrew cask, App Store and downloaded app: the step to take is shown | `winget` and UAC; other installs: the step to take is shown | Parsing, version comparison and messages are unit-tested; no upgrade has been run on any OS. |
 | Elevated actions | `pkexec` | `osascript` "with administrator privileges" (shows the macOS password prompt) | PowerShell `Start-Process -Verb RunAs` (UAC prompt) | Not tested on any OS. |
 | Browser sign-in, add account | A default browser reachable through the system opener | Same | Same | Linux: sign-in partly. Add, switch and remove never run against a real multi-account setup. |
 | Taildrop send (including drag and drop) and receive | `tailscale file cp` / `tailscale file get` (received files go to the Downloads folder) | Same | Same | Not tested by a human. |
@@ -60,7 +60,7 @@ Notes:
 | Single instance (a second launch focuses the running window) | Session D-Bus | Same process check | Named mutex | Implemented in code; untested on any OS. |
 | **API live view of other accounts** (credential in the OS keychain) | A **Secret Service provider** (GNOME Keyring, KeePassXC, KDE Wallet) running and unlocked; without one the feature is unavailable and the setup check says so, everything else keeps working | Keychain (may show an access prompt) | Credential Manager | Implemented in code and unit-tested with a fake store; not exercised against a real keychain or tailnet on any OS. |
 | MCP server (HTTP) | Loopback networking, port 46382 free | Same | Same | Linux: unit tests of the guard and dispatch only; real client run not recorded. |
-| MCP over stdio (`--mcp-stdio`) | Launch the binary as a subprocess | Same | Not usable from a release build (GUI subsystem, no console); use HTTP | Linux: unit test of the transport only. |
+| MCP over stdio (`--mcp-stdio`) | Launch the binary as a subprocess (full path for an AppImage) | Same (full path into the app bundle) | Same (full path; a program without a console still has its pipes) | CI starts the built program and lists the tools on all three. Not tested with a real client. |
 | Command palette (`Ctrl/Cmd K`) | Any | Any | Any | Not tested by a human. |
 | Browser preview (`npm run dev`) | Any current browser, no Tailscale needed | Same | Same | Linux: yes. |
 
