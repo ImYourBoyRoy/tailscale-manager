@@ -1,8 +1,10 @@
 <!-- ./src/lib/views/Agents.svelte -->
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { Play, Eye, EyeOff } from '@lucide/svelte';
-  import { errorMessage, getAgentControls, getMcpInfo, listMcpTools, mcpLocalCall, setAgentControls } from '../tauriApi';
+  import { Play, Eye, EyeOff, RotateCw } from '@lucide/svelte';
+  import { errorMessage, getAgentControls, getMcpInfo, listMcpTools, mcpLocalCall, rotateMcpToken, setAgentControls } from '../tauriApi';
+  import { snippet as makeSnippet, tokenSetup, type SnippetId } from '../agentSnippets';
+  import { platform } from '../platform';
   import { setToolEnabled, toolEnabled } from '../agentControls';
   import { toasts } from '../state/toast.svelte';
   import type { AgentControls, McpInfo, McpTool } from '../types';
@@ -10,6 +12,7 @@
   import AgentControlsCard from '../ui/AgentControlsCard.svelte';
   import AgentSkillCard from '../ui/AgentSkillCard.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
+  import Dialog from '../ui/Dialog.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
   import Toggle from '../ui/Toggle.svelte';
 
@@ -51,9 +54,18 @@
   let args = $state('{}');
   let output = $state('');
   let running = $state(false);
-  let snippetTab = $state<'claude' | 'stdio' | 'json' | 'curl'>('claude');
+  let snippetTab = $state<SnippetId>('claude');
 
-  onMount(async () => {
+  onMount(() => {
+    void loadPage();
+    // The server keeps trying a taken port, so the banner must clear by itself when it comes up.
+    const timer = setInterval(async () => {
+      if (info && !info.listening) info = await getMcpInfo().catch(() => info);
+    }, 5_000);
+    return () => clearInterval(timer);
+  });
+
+  async function loadPage() {
     info = await getMcpInfo();
     try {
       controls = await getAgentControls();
@@ -61,22 +73,29 @@
     } catch (e) {
       output = errorMessage(e);
     }
-  });
+  }
 
   $effect(() => {
     args = exampleArgs(tools.find((t) => t.name === tool));
   });
 
   const endpoint = $derived(info?.endpoint ?? 'http://127.0.0.1:46382/mcp');
-  const snippet = $derived(
-    snippetTab === 'claude'
-      ? `claude mcp add --transport http tailscale ${endpoint} \\\n  --header "Authorization: Bearer $TAILSCALE_MANAGER_MCP_TOKEN"`
-      : snippetTab === 'stdio'
-        ? `# No window and no token needed: the client starts the server itself (Linux and macOS).\nclaude mcp add tailscale -- tailscale-manager --mcp-stdio`
-        : snippetTab === 'json'
-        ? JSON.stringify({ mcpServers: { tailscale: { type: 'http', url: endpoint, headers: { Authorization: 'Bearer ${TAILSCALE_MANAGER_MCP_TOKEN}' } } } }, null, 2)
-        : `curl -s ${endpoint} \\\n  -H "Authorization: Bearer $TAILSCALE_MANAGER_MCP_TOKEN" \\\n  -H "Content-Type: application/json" \\\n  -d '{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_status","arguments":{}}}'`
-  );
+  const snippet = $derived(makeSnippet(snippetTab, endpoint, info?.program ?? 'tailscale-manager', platform));
+
+  let rotateOpen = $state(false);
+  let rotating = $state(false);
+  async function rotate() {
+    rotating = true;
+    try {
+      info = await rotateMcpToken();
+      rotateOpen = false;
+      toasts.success('New token in use. Give it to your agents: the old one no longer works.');
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    } finally {
+      rotating = false;
+    }
+  }
 
   async function run() {
     running = true;
@@ -111,6 +130,7 @@
           <span class="mono break-anywhere">{reveal ? (info?.token ?? '') : '•'.repeat(32)}</span>
           <button class="btn ghost icon sm" aria-label={reveal ? 'Hide token' : 'Reveal token'} aria-pressed={reveal} onclick={() => (reveal = !reveal)}>{#if reveal}<EyeOff size={14} />{:else}<Eye size={14} />{/if}</button>
           <CopyButton value={info?.token ?? ''} label="Copy bearer token" />
+          <button class="btn ghost sm" onclick={() => (rotateOpen = true)}><RotateCw size={14} /> Replace</button>
         </dd>
       </dl>
       <p class="hint mt-10">Only processes on this computer can connect, and every request must present the token. Browsers are always refused. Anyone holding the token can use the write tools below.</p>
@@ -121,13 +141,20 @@
     <div class="card-head">
       <h2>Connect an agent</h2>
       <div class="segmented" role="group" aria-label="Snippet format">
-        {#each [['claude', 'Claude Code'], ['stdio', 'stdio'], ['json', 'JSON config'], ['curl', 'curl']] as const as [id, label] (id)}
+        {#each [['claude', 'Claude Code'], ['stdio', 'stdio'], ['json', 'JSON config'], ['curl', platform === 'windows' ? 'PowerShell' : 'curl']] as const as [id, label] (id)}
           <button type="button" aria-pressed={snippetTab === id} onclick={() => (snippetTab = id)}>{label}</button>
         {/each}
       </div>
     </div>
     <div class="card-body stack gap-10">
-      <p class="muted">Export the token as <span class="mono">TAILSCALE_MANAGER_MCP_TOKEN</span> in the agent's environment, then:</p>
+      {#if snippetTab === 'stdio'}
+        <p class="muted">The agent starts the server itself: no token, and this window does not have to be open.</p>
+      {:else}
+        <div class="row wrap gap-8">
+          <span class="muted grow">{snippetTab === 'json' ? 'Set the token as' : 'First set the token as'} <span class="mono">TAILSCALE_MANAGER_MCP_TOKEN</span> in the {snippetTab === 'json' ? "agent's environment" : 'same terminal'}{platform === 'windows' ? ' (PowerShell)' : ''}:</span>
+          <CopyButton value={tokenSetup(info?.token ?? '', platform)} label="Copy the command that sets the token" text="Copy token command" />
+        </div>
+      {/if}
       <div class="code-wrap"><pre class="code">{snippet}</pre><div class="code-copy"><CopyButton value={snippet} label="Copy snippet" /></div></div>
     </div>
   </section>
@@ -176,3 +203,11 @@
 
   <AgentActivityCard />
 </div>
+
+<Dialog open={rotateOpen} title="Replace the agent token?" description="Do this if the token may have been seen by someone else." onclose={() => (rotateOpen = false)}>
+  <span class="muted">Every agent connected over HTTP stops working until you give it the new token. Agents that start the server themselves (stdio) are not affected.</span>
+  {#snippet footer()}
+    <button class="btn" onclick={() => (rotateOpen = false)}>Cancel</button>
+    <button class="btn primary" onclick={rotate} disabled={rotating}>{rotating ? 'Replacing…' : 'Replace token'}</button>
+  {/snippet}
+</Dialog>

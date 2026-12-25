@@ -23,7 +23,7 @@
 </script>
 
 <!-- Native <dialog>: focus trap, Esc to close and inert background come from the platform. -->
-<dialog bind:this={el} aria-labelledby="{uid}-title" aria-describedby={description ? `${uid}-desc` : undefined} class:wide {onclose}>
+<dialog bind:this={el} aria-labelledby="{uid}-title" aria-describedby={description ? `${uid}-desc` : undefined} class={{ wide }} {onclose}>
   <div class="dlg-head">
     <h2 id="{uid}-title">{title}</h2>
     {#if description}<p id="{uid}-desc" class="muted">{description}</p>{/if}

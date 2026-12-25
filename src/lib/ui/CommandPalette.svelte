@@ -4,6 +4,7 @@
   import { tick } from 'svelte';
   import { copyText } from '../clipboard';
   import { NAV } from '../nav';
+  import { pageKey, shortcut } from '../platform';
   import { runDeviceAction } from '../deviceActions';
   import { deviceCommandSpecs, matchesWords, matchingDeviceCommands, queryWords, type DeviceCommandSpec } from '../paletteDevices';
   import { tailnet } from '../state/app.svelte';
@@ -21,7 +22,7 @@
   let index = $state(0);
 
   const pageCommands = $derived.by((): Cmd[] => {
-    const list: Cmd[] = NAV.map((n, i) => ({ id: `go:${n.id}`, label: `Go to ${n.label}`, hint: `Ctrl+${i + 1}`, run: () => tailnet.go(n.id) }));
+    const list: Cmd[] = NAV.map((n, i) => ({ id: `go:${n.id}`, label: `Go to ${n.label}`, hint: shortcut(pageKey(i)), run: () => tailnet.go(n.id) }));
     list.push({ id: 'toggle', label: tailnet.running ? 'Disconnect Tailscale' : 'Connect Tailscale', run: () => tailnet.toggleConnection() });
     list.push({ id: 'refresh', label: 'Refresh status now', run: () => tailnet.refresh() });
     list.push({ id: 'about', label: 'About Tailscale Manager (GitHub, website)', run: () => (tailnet.aboutOpen = true) });
@@ -42,7 +43,7 @@
     list.push({ id: 'theme-light', label: 'Use light theme', run: () => tailnet.setTheme('light') });
     list.push({ id: 'theme-dark', label: 'Use dark theme', run: () => tailnet.setTheme('dark') });
     list.push({ id: 'theme-system', label: 'Follow system theme', run: () => tailnet.setTheme('system') });
-    list.push({ id: 'console', label: 'Toggle debug console', hint: 'Ctrl+`', run: () => {
+    list.push({ id: 'console', label: 'Toggle debug console', hint: shortcut('`'), run: () => {
         tailnet.debugOpen = !tailnet.debugOpen;
       }
     });

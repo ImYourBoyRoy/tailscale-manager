@@ -48,7 +48,7 @@
   {:else}
     <ul class="check-list">
       {#each result.checks as c (c.id)}
-        {@const Icon = ICONS[c.state]}
+        {const Icon = $derived(ICONS[c.state])}
         <li class="check-row {c.state}">
           <Icon class="check-icon" size={18} aria-label={LABEL[c.state]} />
           <div class="check-body">

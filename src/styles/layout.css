@@ -158,6 +158,8 @@
 /* ---------- Page grid ---------- */
 .page {
   display: grid;
+  /* One column that may shrink: wide tables then scroll inside their card instead of widening the page. */
+  grid-template-columns: minmax(0, 1fr);
   gap: 20px;
   max-width: var(--page-max);
   padding: 24px 28px 40px;

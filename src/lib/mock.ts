@@ -472,7 +472,7 @@ function seed(): AppUpdateState {
     current_version: '1.1.1',
     install: scenario === 'package' ? INSTALLS.package : INSTALLS.self,
     phase: { kind: 'available' },
-    release: { version: '1.1.0', notes: NOTES, published: '2026-12-01T12:00:00+00:00', url: 'https://github.com/imyourboyroy/tailscale-manager/releases/tag/v1.1.0' },
+    release: { version: '9.9.0', notes: NOTES, published: '2026-12-01T12:00:00+00:00', url: 'https://github.com/imyourboyroy/tailscale-manager/releases/tag/v9.9.0' },
     last_checked: Math.floor(Date.now() / 1000) - 300,
     skipped: false,
     just_updated: null,

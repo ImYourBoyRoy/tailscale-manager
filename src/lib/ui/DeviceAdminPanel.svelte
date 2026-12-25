@@ -115,7 +115,7 @@
       {:else}
         <ul class="route-list">
           {#each device.advertised_routes as r (r)}
-            {@const on = device.enabled_routes.includes(r)}
+            {const on = $derived(device.enabled_routes.includes(r))}
             <li class="route-row">
               <span class="mono">{r}</span>
               {#if isExit(r)}<span class="badge">exit node</span>{/if}

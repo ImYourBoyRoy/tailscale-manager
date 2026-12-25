@@ -294,7 +294,7 @@
   <div class="row wrap">
     <div class="search">
       <Search size={15} class="search-icon" />
-      <input bind:this={searchEl} class="input" type="search" placeholder="Search name, IP, OS or tag   ( / )" aria-label="Search devices" bind:value={query} />
+      <input bind:this={searchEl} class="input" type="search" placeholder="Search devices ( / )" title="Search by name, IP address, OS or tag" aria-label="Search devices" bind:value={query} />
     </div>
     {#if multi}
       <div class="segmented" role="group" aria-label="Which accounts to show">
@@ -302,7 +302,7 @@
         <button type="button" aria-pressed={scope === 'all'} onclick={() => (scope = 'all')}>All accounts</button>
       </div>
     {/if}
-    <div class="segmented" role="group" aria-label="Filter devices">
+    <div class="segmented wrap" role="group" aria-label="Filter devices">
       {#each FILTERS as f (f.id)}
         <button type="button" aria-pressed={filter === f.id} onclick={() => (filter = f.id)}>{f.label} <span class="count">{counts[f.id]}</span></button>
       {/each}
@@ -320,7 +320,7 @@
         <table class="table">
           <thead>
             <tr>
-              <th><span class="sr-only">Favourite</span></th>
+              <th class="cell-icon"><span class="sr-only">Favourite</span></th>
               {@render sortHead('status', 'Status')}
               {@render sortHead('name', 'Device')}
               {#if showAll}{@render sortHead('account', 'Account')}{/if}
@@ -334,11 +334,11 @@
           </thead>
           <tbody>
             {#each rows as p (p.ID)}
-              {@const badge = pathBadge(p)}
-              {@const exp = keyExpiry(p.KeyExpiry, p.Expired)}
-              {@const facts = insightOf(p)}
-              <tr class="clickable" class:stale={p._stale} data-peer-id={p._self ? undefined : p.ID} data-copy={p._self ? p.TailscaleIPs?.[0] : undefined} data-copy-label="IP address" onclick={(e) => { if (!(e.target as Element).closest('button, [role="menu"]')) openDetails(p); }}>
-                <td class="nowrap">
+              {const badge = $derived(pathBadge(p))}
+              {const exp = $derived(keyExpiry(p.KeyExpiry, p.Expired))}
+              {const facts = $derived(insightOf(p))}
+              <tr class={{ clickable: true, stale: p._stale }} data-peer-id={p._self ? undefined : p.ID} data-copy={p._self ? p.TailscaleIPs?.[0] : undefined} data-copy-label="IP address" onclick={(e) => { if (!(e.target as Element).closest('button, [role="menu"]')) openDetails(p); }}>
+                <td class="cell-icon nowrap">
                   {#if !p._stale && !p._self}
                     <button type="button" class="btn ghost icon sm star" aria-pressed={starred(p)} aria-label="Favourite {p.HostName}" title={starred(p) ? 'Remove from favourites' : 'Add to favourites'} onclick={() => tailnet.toggleFavorite(p.ID)}><Star size={14} /></button>
                   {/if}
@@ -377,7 +377,7 @@
                 <td class="nowrap">
                   {#if p._stale}<span class="faint">{p._api ? 'via API' : 'snapshot'} {relativeTime(new Date(p._syncedAt ?? 0).toISOString())}</span>
                   {:else if p._self}<span class="faint">{p.Online ? 'connected' : 'disconnected'}</span>
-                  {:else if p.Online}<span class="faint">{exp && exp.tone !== 'muted' ? exp.label : relativeTime(p.LastHandshake) === 'never' ? 'connected' : `handshake ${relativeTime(p.LastHandshake)}`}</span>
+                  {:else if p.Online}<span class="faint" title="Last handshake: {relativeTime(p.LastHandshake)}">{exp && exp.tone !== 'muted' ? exp.label : relativeTime(p.LastHandshake) === 'never' ? 'connected' : relativeTime(p.LastHandshake)}</span>
                   {:else}<span class="faint">{relativeTime(p.LastSeen)}</span>{/if}
                 </td>
                 <td class="nowrap">
@@ -389,14 +389,14 @@
                       {#snippet trigger()}<Ellipsis size={14} />{/snippet}
                       {#snippet children({ close })}
                         {#if facts?.ssh_command}
-                          {@const ssh = facts.ssh_command}
+                          {const ssh = $derived(facts.ssh_command)}
                           <button type="button" role="menuitem" class="menu-item" onclick={() => { close(); void copyText(ssh, 'SSH command copied'); }}>
                             <span class="menu-check"><Terminal size={14} /></span>
                             <span class="menu-text"><span class="menu-title">Copy SSH command</span><span class="menu-sub mono truncate">{ssh}</span></span>
                           </button>
                         {/if}
                         {#if p.TailscaleIPs?.[0]}
-                          {@const ip = p.TailscaleIPs[0]}
+                          {const ip = $derived(p.TailscaleIPs[0])}
                           <button type="button" role="menuitem" class="menu-item" onclick={() => { close(); void copyText(ip, 'IP address copied'); }}>
                             <span class="menu-check"><Globe size={14} /></span>
                             <span class="menu-text"><span class="menu-title">Copy IP address</span><span class="menu-sub mono">{ip}</span></span>
@@ -424,8 +424,8 @@
 <!-- Device details -->
 <Dialog open={!!live && !sendOpen && !forgetOpen} title={live?.HostName ?? ''} description={live ? (live._stale ? `${osLabel(live.OS)} · ${live._api ? 'via API' : 'snapshot'} ${relativeTime(new Date(live._syncedAt ?? 0).toISOString())}` : `${osLabel(live.OS)} · ${live.Online ? 'online' : 'offline'}`) : ''} wide onclose={() => { if (!sendOpen && !forgetOpen) selected = null; }}>
   {#if live}
-    {@const exp = keyExpiry(live.KeyExpiry, live.Expired)}
-    {@const owner = live._stale ? tailnet.accounts.find((a) => a.id === live._acctId) : undefined}
+    {const exp = $derived(keyExpiry(live.KeyExpiry, live.Expired))}
+    {const owner = $derived(live._stale ? tailnet.accounts.find((a) => a.id === live._acctId) : undefined)}
     {#if live._stale}
       <div class="banner info" role="note">
         <div class="grow"><strong>{live._acct}</strong> <span class="muted">isn't the connected account, so you are seeing {live._api ? 'its devices as read through the Tailscale API' : 'the last snapshot'}. Switch to it for ping and file sending.</span></div>
@@ -480,7 +480,7 @@
       {#if !live._stale && !live._self}<button class="btn danger-outline sm" onclick={() => (forgetOpen = true)}><Trash2 size={14} /> Forget</button>{/if}
       <span class="spacer"></span>
       {#if tailnet.activeAccount?.admin_console}
-        {@const machines = tailnet.activeAccount.admin_console.machines}
+        {const machines = $derived(tailnet.activeAccount.admin_console.machines)}
         <button class="btn sm" onclick={() => openUrl(machines)}><ExternalLink size={14} /> Admin console</button>
       {/if}
       {#if live.Online && !live._stale && !live._self}

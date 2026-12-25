@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import { ChevronsLeft, ChevronsRight, CircleAlert, Info, Moon, Power, Sun, SunMoon, Terminal } from '@lucide/svelte';
   import { NAV } from './lib/nav';
+  import { pageKey, shortcut } from './lib/platform';
   import { tailnet } from './lib/state/app.svelte';
   import { ctxMenu } from './lib/state/contextmenu.svelte';
   import { buildMenu } from './lib/contextMenu';
@@ -79,10 +80,10 @@
         tailnet.paletteOpen = !tailnet.paletteOpen;
         return;
       }
-      const n = Number(e.key);
-      if (n >= 1 && n <= NAV.length) {
+      const page = NAV.findIndex((_, i) => pageKey(i) === e.key);
+      if (page >= 0) {
         e.preventDefault();
-        tailnet.go(NAV[n - 1].id);
+        tailnet.go(NAV[page].id);
       }
       if (e.key === '`') {
         e.preventDefault();
@@ -100,7 +101,7 @@
   const statusText = $derived(tailnet.error ? 'Unavailable' : tailnet.stateLabel);
 </script>
 
-<div class="shell" class:collapsed={tailnet.sidebarCollapsed}>
+<div class={{ shell: true, collapsed: tailnet.sidebarCollapsed }}>
   <a class="skip" href="#content">Skip to content</a>
 
   <nav class="sidebar" aria-label="Main navigation">
@@ -111,14 +112,14 @@
 
     <ul class="nav">
       {#each NAV as item, i (item.id)}
-        {@const Icon = item.icon}
+        {const Icon = $derived(item.icon)}
         <li>
           <button
             type="button"
             class="nav-item"
             aria-current={tailnet.view === item.id ? 'page' : undefined}
             aria-label={tailnet.sidebarCollapsed ? item.label : undefined}
-            title={tailnet.sidebarCollapsed ? `${item.label} (Ctrl+${i + 1})` : `Ctrl+${i + 1}`}
+            title={tailnet.sidebarCollapsed ? `${item.label} (${shortcut(pageKey(i))})` : shortcut(pageKey(i))}
             onclick={() => tailnet.go(item.id)}
           >
             <Icon size={17} />
@@ -137,7 +138,7 @@
       <button type="button" class="nav-item" aria-label="About Tailscale Manager" title="About, GitHub and website" onclick={() => (tailnet.aboutOpen = true)}>
         <Info size={17} />{#if !tailnet.sidebarCollapsed}<span>About</span>{/if}
       </button>
-      <button type="button" class="nav-item" aria-pressed={tailnet.debugOpen} aria-label="Toggle debug console" title="Debug console (Ctrl+`)" onclick={() => (tailnet.debugOpen = !tailnet.debugOpen)}>
+      <button type="button" class="nav-item" aria-pressed={tailnet.debugOpen} aria-label="Toggle debug console" title={`Debug console (${shortcut('`')})`} onclick={() => (tailnet.debugOpen = !tailnet.debugOpen)}>
         <Terminal size={17} />{#if !tailnet.sidebarCollapsed}<span>Debug console</span>{/if}
       </button>
       {#if !tailnet.sidebarCollapsed}
