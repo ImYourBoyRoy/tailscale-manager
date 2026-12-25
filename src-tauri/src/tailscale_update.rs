@@ -270,7 +270,7 @@ impl UpdaterManager {
         match &result {
             Ok(_) => logger.log(app, LogLevel::Info, "Updater", "Tailscale client upgraded.", Some(stdout)),
             Err(e) => logger.log(app, LogLevel::Error, "Updater", e, Some(format!("{stdout}\n{stderr}"))),
-        }
+        };
         result
     }
 }
