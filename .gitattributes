@@ -1,3 +1,7 @@
+# Text is LF in the repository and in every checkout, Windows included: some files are compiled into the
+# app (the agent guide) or compared byte for byte, and CRLF there has broken Windows builds before.
+* text=auto eol=lf
+
 # Test fixtures are byte-exact (the update fixture is covered by a signature),
 # so Git must never rewrite their line endings on Windows checkouts.
 src-tauri/tests/fixtures/** -text

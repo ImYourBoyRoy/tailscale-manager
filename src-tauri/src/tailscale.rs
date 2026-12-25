@@ -278,11 +278,25 @@ pub(crate) static TEST_CLI: parking_lot::Mutex<Option<String>> = parking_lot::Mu
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
 const CLI_TIMEOUT_FILES: Duration = Duration::from_secs(120);
 
-/// Spawns a child process without flashing a console window on Windows (this is a GUI app that
-/// shells out every few seconds).
+/// What an AppImage's launcher sets so the app finds its bundled libraries. System tools started from the app
+/// must not inherit it: they would load the bundle's libraries (or Python modules) instead of their own.
+const APPIMAGE_ENV: [&str; 7] = ["LD_LIBRARY_PATH", "LD_PRELOAD", "PYTHONHOME", "PYTHONPATH", "GSETTINGS_SCHEMA_DIR", "GIO_MODULE_DIR", "GDK_PIXBUF_MODULE_FILE"];
+
+/// Spawns a child process that behaves the same on every OS: no console window flashing on Windows (this is a
+/// GUI app that shells out every few seconds), the Tailscale app binary acting as the command-line tool on
+/// macOS, and no AppImage library paths leaking into system tools on Linux.
 pub fn new_command<S: AsRef<std::ffi::OsStr>>(program: S) -> Command {
-    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut cmd = Command::new(program);
+    // The CLI inside Tailscale.app is the app itself: without this, started from another app, it opens its
+    // window instead of answering. Ignored everywhere else.
+    if cfg!(target_os = "macos") {
+        cmd.env("TAILSCALE_BE_CLI", "1");
+    }
+    if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_some() {
+        for name in APPIMAGE_ENV {
+            cmd.env_remove(name);
+        }
+    }
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -321,6 +335,33 @@ fn is_elevation_safe(arg: &str) -> bool {
         && arg
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '/' | '=' | ',' | '@' | '+' | '-'))
+}
+
+/// The PowerShell line that runs `bin` elevated and passes on its real exit code. `Start-Process` on its own
+/// reports success whatever the elevated program did. Both values are already limited to safe characters or fixed paths.
+#[cfg(any(windows, test))]
+fn elevated_powershell(bin: &str, arg_list: &str) -> String {
+    format!(
+        "$ErrorActionPreference='Stop'; $p = Start-Process -FilePath '{}' -ArgumentList '{}' -Verb RunAs -WindowStyle Hidden -Wait -PassThru; exit $p.ExitCode",
+        bin, arg_list
+    )
+}
+
+/// Explains a failed administrator prompt: every OS reports "cancelled" its own way, sometimes with no text at all.
+fn elevation_failure(code: Option<i32>, stderr: &str) -> String {
+    let text = stderr.trim();
+    let lower = text.to_lowercase();
+    // pkexec exits with 126 when the prompt is dismissed; osascript says -128; Windows says the operation was canceled.
+    if code == Some(126) || lower.contains("(-128)") || lower.contains("canceled by the user") || lower.contains("cancelled by the user") {
+        return "The administrator prompt was dismissed, so nothing was changed.".to_string();
+    }
+    if !text.is_empty() {
+        return text.to_string();
+    }
+    match code {
+        Some(c) => format!("The command failed with administrator rights (exit code {c})."),
+        None => "The command was stopped before it finished.".to_string(),
+    }
 }
 
 /// Validates a peer / exit-node reference (IP, hostname, MagicDNS name or node ID).
@@ -443,10 +484,7 @@ impl TailscaleCli {
         #[cfg(target_os = "windows")]
         {
             let arg_list = args.join(" ");
-            let pwsh_script = format!(
-                "Start-Process -FilePath '{}' -ArgumentList '{}' -Verb RunAs -Wait",
-                bin_path, arg_list
-            );
+            let pwsh_script = elevated_powershell(&bin_path, &arg_list);
             logger.log(
                 app,
                 LogLevel::Warn,
@@ -464,14 +502,14 @@ impl TailscaleCli {
 
             match output {
                 Ok(out) if out.status.success() => Ok(String::from_utf8_lossy(&out.stdout).to_string()),
-                Ok(out) => Err(String::from_utf8_lossy(&out.stderr).to_string()),
+                Ok(out) => Err(elevation_failure(out.status.code(), &String::from_utf8_lossy(&out.stderr))),
                 Err(e) => Err(format!("Elevation error on Windows: {}", e)),
             }
         }
 
         #[cfg(target_os = "macos")]
         {
-            let full_cmd = format!("{} {}", bin_path, args.join(" "));
+            let full_cmd = format!("TAILSCALE_BE_CLI=1 {} {}", bin_path, args.join(" "));
             let log_cmd = format!("{} {}", bin_path, redact_args(args));
             let osa_script = format!("do shell script \"{}\" with administrator privileges", full_cmd);
             logger.log(
@@ -491,7 +529,7 @@ impl TailscaleCli {
 
             match output {
                 Ok(out) if out.status.success() => Ok(String::from_utf8_lossy(&out.stdout).to_string()),
-                Ok(out) => Err(String::from_utf8_lossy(&out.stderr).to_string()),
+                Ok(out) => Err(elevation_failure(out.status.code(), &String::from_utf8_lossy(&out.stderr))),
                 Err(e) => Err(format!("Elevation error on macOS: {}", e)),
             }
         }
@@ -518,7 +556,7 @@ impl TailscaleCli {
 
             match output {
                 Ok(out) if out.status.success() => Ok(String::from_utf8_lossy(&out.stdout).to_string()),
-                Ok(out) => Err(String::from_utf8_lossy(&out.stderr).to_string()),
+                Ok(out) => Err(elevation_failure(out.status.code(), &String::from_utf8_lossy(&out.stderr))),
                 Err(e) => Err(format!("Elevation error on Linux: {}", e)),
             }
         }
@@ -1079,6 +1117,25 @@ impl TailscaleCli {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn elevation_reports_the_real_result() {
+        let ps = elevated_powershell(r"C:\Program Files\Tailscale\tailscale.exe", "set --ssh=true");
+        assert!(ps.contains("-PassThru") && ps.ends_with("exit $p.ExitCode"), "{ps}");
+        assert!(ps.starts_with("$ErrorActionPreference='Stop'"), "a refused prompt must not fall through to `exit $null`, which is 0");
+        assert!(elevation_failure(Some(126), "").contains("dismissed"));
+        assert!(elevation_failure(Some(1), "execution error: User canceled. (-128)").contains("dismissed"));
+        assert!(elevation_failure(Some(1), "The operation was canceled by the user.").contains("dismissed"));
+        assert_eq!(elevation_failure(Some(1), " bad flag \n"), "bad flag");
+        assert!(elevation_failure(Some(3), "").contains("exit code 3"), "never an empty message");
+    }
+
+    #[test]
+    fn children_get_the_environment_their_os_needs() {
+        let cmd = new_command("tailscale");
+        let be_cli = cmd.as_std().get_envs().any(|(k, v)| k == "TAILSCALE_BE_CLI" && v.is_some());
+        assert_eq!(be_cli, cfg!(target_os = "macos"));
+    }
 
     #[test]
     fn target_validation_blocks_flags_and_shell_metacharacters() {

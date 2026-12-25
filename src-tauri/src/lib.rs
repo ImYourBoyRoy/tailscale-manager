@@ -176,6 +176,7 @@ pub fn run() {
             commands::get_debug_logs,
             commands::clear_debug_logs,
             commands::get_mcp_info,
+            commands::rotate_mcp_token,
             commands::list_all_mcp_tools,
             commands::get_agent_controls,
             commands::set_agent_controls,

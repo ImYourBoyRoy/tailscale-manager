@@ -34,8 +34,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const MCP_PORT: u16 = 46382;
+const BIND_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROTOCOL_VERSION: &str = "2025-06-18";
+/// Protocol revisions this server speaks. 2025-03-26 is left out on purpose: it requires JSON-RPC batching.
+const SUPPORTED_PROTOCOLS: [&str; 3] = ["2025-11-25", PROTOCOL_VERSION, "2024-11-05"];
+
+/// The revision to answer `initialize` with: the client's own when supported, otherwise ours.
+fn negotiate_protocol(params: &Value) -> &'static str {
+    let asked = params.get("protocolVersion").and_then(|v| v.as_str()).unwrap_or("");
+    SUPPORTED_PROTOCOLS.into_iter().find(|v| *v == asked).unwrap_or(PROTOCOL_VERSION)
+}
 
 /// Tool names split by their `readOnlyHint`, read from the one real tool list so this summary cannot drift.
 pub(crate) fn tool_names(read_only: bool) -> Vec<String> {
@@ -55,7 +64,9 @@ pub struct ListenStatus {
 #[derive(Clone)]
 pub struct McpState {
     pub logger: DebugLogger,
-    token: Arc<String>,
+    token: Arc<parking_lot::RwLock<String>>,
+    /// Where the token is kept (none in stdio mode and tests, which need no file).
+    token_file: Option<PathBuf>,
     listen: Arc<parking_lot::Mutex<ListenStatus>>,
     /// The agent-facing admin layer (absent when it cannot be set up, e.g. no app data folder).
     admin: Option<AgentAdmin>,
@@ -70,7 +81,8 @@ impl McpState {
         let token = load_or_create_token(config_dir.as_ref(), &logger);
         Self {
             logger,
-            token: Arc::new(token),
+            token: Arc::new(parking_lot::RwLock::new(token)),
+            token_file: config_dir.map(|d| d.join("mcp-token")),
             listen: Arc::new(parking_lot::Mutex::new(ListenStatus::default())),
             admin: None,
             controls: ControlStore::new(None),
@@ -130,8 +142,23 @@ impl McpState {
         *self.listen.lock() = ListenStatus { listening, error };
     }
 
-    pub fn token(&self) -> &str {
-        &self.token
+    pub fn token(&self) -> String {
+        self.token.read().clone()
+    }
+
+    /// Replaces the token: every agent still using the old one is refused from the next request on. The new token
+    /// is saved first, so a failure leaves the old one working instead of one that is gone after a restart.
+    pub fn rotate_token(&self) -> Result<(), String> {
+        let mut bytes = [0u8; 32];
+        getrandom::fill(&mut bytes).map_err(|e| format!("Could not create a new token: {e}"))?;
+        let next = hex(&bytes);
+        if let Some(path) = &self.token_file {
+            let tmp = path.with_extension("tmp");
+            write_private_file(&tmp, &next).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| format!("Could not save the new token: {e}"))?;
+        }
+        *self.token.write() = next;
+        self.logger.log(None, LogLevel::Info, "MCPServer", "The agent token was replaced; the old one no longer works", None);
+        Ok(())
     }
 }
 
@@ -183,33 +210,34 @@ impl McpServer {
                 None,
             );
 
-            match tokio::net::TcpListener::bind(addr).await {
-                Ok(listener) => {
-                    state.set_listen(true, None);
-                    if let Err(e) = axum::serve(listener, app).await {
-                        state.set_listen(false, Some(format!("MCP server stopped: {}", e)));
-                        state.logger.log(
-                            None,
-                            LogLevel::Error,
-                            "MCPServer",
-                            &format!("MCP Server runtime error: {}", e),
-                            None,
-                        );
+            // A taken port is often temporary (the previous copy still closing after an update), so keep trying.
+            let mut reported = false;
+            let listener = loop {
+                match tokio::net::TcpListener::bind(addr).await {
+                    Ok(l) => break l,
+                    Err(e) => {
+                        state.set_listen(false, Some(format!("Port {} is unavailable ({}). Is another copy of the app running?", port, e)));
+                        if !reported {
+                            reported = true;
+                            state.logger.log(
+                                None,
+                                LogLevel::Error,
+                                "MCPServer",
+                                &format!("Failed to bind MCP server to port {}: {}. Trying again every {} s", port, e, BIND_RETRY.as_secs()),
+                                None,
+                            );
+                        }
+                        tokio::time::sleep(BIND_RETRY).await;
                     }
                 }
-                Err(e) => {
-                    state.set_listen(
-                        false,
-                        Some(format!("Port {} is unavailable ({}). Is another copy of the app running?", port, e)),
-                    );
-                    state.logger.log(
-                        None,
-                        LogLevel::Error,
-                        "MCPServer",
-                        &format!("Failed to bind MCP server to port {}: {}", port, e),
-                        None,
-                    );
-                }
+            };
+            state.set_listen(true, None);
+            if reported {
+                state.logger.log(None, LogLevel::Info, "MCPServer", &format!("Port {} is free again; the MCP server is up", port), None);
+            }
+            if let Err(e) = axum::serve(listener, app).await {
+                state.set_listen(false, Some(format!("MCP server stopped: {}", e)));
+                state.logger.log(None, LogLevel::Error, "MCPServer", &format!("MCP Server runtime error: {}", e), None);
             }
         });
     }
@@ -253,7 +281,7 @@ fn load_or_create_token(config_dir: Option<&PathBuf>, logger: &DebugLogger) -> S
             chunk.copy_from_slice(&h.finish().to_le_bytes()[..chunk.len()]);
         }
     }
-    let token: String = bytes.iter().map(|b| format!("{:02x}", b)).collect();
+    let token = hex(&bytes);
 
     if let Some(p) = &path {
         if let Some(dir) = p.parent() {
@@ -271,6 +299,10 @@ fn load_or_create_token(config_dir: Option<&PathBuf>, logger: &DebugLogger) -> S
     }
 
     token
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// Creates the file owner-readable only from the start (no window where it is world-readable).
@@ -363,7 +395,13 @@ async fn handle_root_public() -> impl IntoResponse {
     }))
 }
 
-async fn handle_root() -> impl IntoResponse {
+/// `GET /mcp`. An MCP client asking for a server-to-client event stream must get 405 when there is none (the
+/// protocol says so; a 200 with something else makes strict clients fail). Anyone else gets a short summary.
+async fn handle_root(headers: axum::http::HeaderMap) -> Response {
+    let wants_stream = headers.get(header::ACCEPT).and_then(|v| v.to_str().ok()).is_some_and(|v| v.contains("text/event-stream"));
+    if wants_stream {
+        return (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response();
+    }
     Json(json!({
         "name": "Tailscale Manager MCP Server",
         "version": SERVER_VERSION,
@@ -376,6 +414,7 @@ async fn handle_root() -> impl IntoResponse {
         "read_tools": tool_names(true),
         "write_tools": tool_names(false),
     }))
+    .into_response()
 }
 
 async fn handle_api_status(State(state): State<McpState>) -> impl IntoResponse {
@@ -904,7 +943,7 @@ pub async fn dispatch_with(state: &McpState, req: JsonRpcRequest, record: bool) 
         "initialize" => ok_response(
             id,
             json!({
-                "protocolVersion": PROTOCOL_VERSION,
+                "protocolVersion": negotiate_protocol(&params),
                 "capabilities": {
                     "tools": { "listChanged": false },
                     "resources": { "subscribe": false, "listChanged": false },
@@ -1240,6 +1279,31 @@ mod tests {
         assert_eq!(resp.result.unwrap()["protocolVersion"], PROTOCOL_VERSION);
     }
 
+    #[test]
+    fn protocol_version_follows_the_client_when_supported() {
+        assert_eq!(negotiate_protocol(&json!({"protocolVersion": "2024-11-05"})), "2024-11-05");
+        assert_eq!(negotiate_protocol(&json!({"protocolVersion": "2025-11-25"})), "2025-11-25");
+        assert_eq!(negotiate_protocol(&json!({"protocolVersion": "2025-03-26"})), PROTOCOL_VERSION, "needs batching, which is not offered");
+        assert_eq!(negotiate_protocol(&json!({"protocolVersion": "1999-01-01"})), PROTOCOL_VERSION);
+        assert_eq!(negotiate_protocol(&json!({})), PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn a_replaced_token_is_saved_and_survives_a_restart() {
+        let dir = std::env::temp_dir().join(format!("tsm-mcp-token-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let state = McpState::new(DebugLogger::new(10), Some(dir.clone()));
+        let old = state.token();
+        state.rotate_token().unwrap();
+        assert_ne!(state.token(), old);
+        assert_eq!(McpState::new(DebugLogger::new(10), Some(dir.clone())).token(), state.token());
+        // When it cannot be saved the old token keeps working.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let before = state.token();
+        assert!(state.rotate_token().is_err());
+        assert_eq!(state.token(), before);
+    }
+
     /// Sends a raw HTTP/1.1 request to a real listener running the production router.
     async fn raw_request(addr: SocketAddr, head: &str, body: &str) -> String {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1257,7 +1321,8 @@ mod tests {
     #[tokio::test]
     async fn http_guard_enforces_token_origin_and_host() {
         let state = McpState::new(DebugLogger::new(10), None);
-        let token = state.token().to_string();
+        let token = state.token();
+        let rotating = state.clone();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(axum::serve(listener, build_router(state)).into_future());
@@ -1300,6 +1365,20 @@ mod tests {
         assert!(r.starts_with("HTTP/1.1 200"), "{r}");
         assert!(r.contains("get_status"), "{r}");
         assert!(!r.to_ascii_lowercase().contains("access-control-allow"), "{r}");
+
+        // No event stream here: a client that asks for one is told so with 405, as the protocol requires.
+        let get = |accept: &str| format!("GET /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAccept: {accept}\r\nAuthorization: Bearer {token}", addr.port());
+        let r = raw_request(addr, &get("text/event-stream"), "").await;
+        assert!(r.starts_with("HTTP/1.1 405") && r.to_ascii_lowercase().contains("allow: post"), "{r}");
+        let r = raw_request(addr, &get("application/json"), "").await;
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+
+        // Replacing the token locks out the old one at once.
+        rotating.rotate_token().unwrap();
+        let r = raw_request(addr, &post(&format!("\r\nAuthorization: Bearer {token}")), body).await;
+        assert!(r.starts_with("HTTP/1.1 401"), "{r}");
+        let r = raw_request(addr, &post(&format!("\r\nAuthorization: Bearer {}", rotating.token())), body).await;
+        assert!(r.starts_with("HTTP/1.1 200"), "{r}");
     }
 
     #[tokio::test]
