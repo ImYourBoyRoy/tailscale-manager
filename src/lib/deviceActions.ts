@@ -9,6 +9,10 @@ import type { TailscalePeer } from './types';
 
 export function runDeviceAction(action: DeviceAction, peer: TailscalePeer): unknown {
   switch (action) {
+    case 'details':
+      return tailnet.inspect(peer.ID);
+    case 'ssh':
+      return tailnet.openSsh(peer);
     case 'ping':
       return tailnet.pingDevice(peer);
     case 'copy-ip':

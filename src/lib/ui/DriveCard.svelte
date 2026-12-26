@@ -1,9 +1,10 @@
 <!-- ./src/lib/ui/DriveCard.svelte -->
 <!-- Shared folders (Taildrive). Rust (drive.rs) checks every name and path and says why sharing is not possible. -->
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { latest } from '../latest';
+  import { onMount, untrack } from 'svelte';
   import { FolderPlus, Pencil, RefreshCw, Trash2 } from '@lucide/svelte';
-  import { driveGet, driveRename, driveShare, driveUnshare, errorMessage, subscribeFileDrops } from '../tauriApi';
+  import { driveGet, driveRename, driveShare, driveUnshare, errorMessage, pickFolder, subscribeFileDrag } from '../tauriApi';
   import { tailnet } from '../state/app.svelte';
   import { toasts } from '../state/toast.svelte';
   import type { DriveShare, DriveView } from '../types';
@@ -21,17 +22,22 @@
   let name = $state('');
   let path = $state('');
   let formError = $state('');
-  let removing = $state<DriveShare | null>(null);
+  let removing = $state.raw<DriveShare | null>(null);
+  let removeError = $state('');
 
+  const begin = latest();
   async function load() {
+    const current = begin();
     loading = true;
     try {
-      view = await driveGet();
+      const read = await driveGet();
+      if (!current()) return;
+      view = read;
       error = '';
     } catch (e) {
-      error = errorMessage(e);
+      if (current()) error = errorMessage(e);
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 
@@ -65,18 +71,37 @@
 
   async function remove() {
     const share = removing;
-    if (share && (await run(() => driveUnshare(share.name), (m) => toasts.error(m)))) removing = null;
+    removeError = '';
+    if (share && (await run(() => driveUnshare(share.name), (m) => (removeError = m))) && removing === share) removing = null;
+  }
+
+  // Read again when another account is connected, or Tailscale connects or disconnects.
+  $effect(() => {
+    void tailnet.connection;
+    untrack(() => void load());
+  });
+
+  /** Fills in the folder, and a name for it when none was typed. */
+  function useFolder(folder: string) {
+    path = folder;
+    if (!name.trim()) name = (folder.split(/[\\/]/).filter(Boolean).pop() ?? '').toLowerCase().replace(/[^a-z0-9_() ]+/g, '_');
+  }
+  async function browse() {
+    try {
+      const folder = await pickFolder();
+      if (folder && open) useFolder(folder);
+    } catch (e) {
+      formError = errorMessage(e);
+    }
   }
 
   onMount(() => {
-    void load();
     let gone = false;
     let unlisten: (() => void) | null = null;
     // A folder dropped on the window while the dialog is open fills in its path.
-    void subscribeFileDrops((paths) => {
-      if (!open || renaming || !paths[0]) return;
-      path = paths[0];
-      if (!name.trim()) name = (paths[0].split(/[\\/]/).filter(Boolean).pop() ?? '').toLowerCase().replace(/[^a-z0-9_() ]+/g, '_');
+    void subscribeFileDrag(({ type, paths }) => {
+      if (type !== 'drop' || !open || renaming || !paths[0]) return;
+      useFolder(paths[0]);
     }).then((u) => {
       if (gone) u?.();
       else unlisten = u;
@@ -138,7 +163,7 @@
               </td>
               <td class="num nowrap">
                 <button class="btn ghost icon sm" aria-label="Rename {s.name}" title="Rename" onclick={() => edit(s)} disabled={busy}><Pencil size={14} /></button>
-                <button class="btn ghost icon sm" aria-label="Stop sharing {s.name}" title="Stop sharing" onclick={() => (removing = s)} disabled={busy}><Trash2 size={14} /></button>
+                <button class="btn ghost icon sm" aria-label="Stop sharing {s.name}" title="Stop sharing" onclick={() => { removeError = ''; removing = s; }} disabled={busy}><Trash2 size={14} /></button>
               </td>
             </tr>
           {/each}
@@ -163,8 +188,8 @@
   {#if !renaming}
     <div class="field">
       <label for="drive-path">Folder</label>
-      <input id="drive-path" class="input mono" autocomplete="off" spellcheck="false" placeholder="~/Documents" bind:value={path} />
-      <span class="hint">Type the full path, or drop the folder onto this window.</span>
+      <div class="row"><input id="drive-path" class="input mono" autocomplete="off" spellcheck="false" placeholder="~/Documents" bind:value={path} /><button type="button" class="btn" onclick={browse}>Choose…</button></div>
+      <span class="hint">Choose it, type its full path, or drop it onto this window.</span>
     </div>
   {/if}
   <div class="field">
@@ -180,7 +205,7 @@
   {/snippet}
 </Dialog>
 
-<Dialog open={removing !== null} title="Stop sharing {removing?.name ?? ''}?" description="Other devices lose access. The folder and its files stay where they are." onclose={() => (removing = null)}>
+<Dialog open={removing !== null} title="Stop sharing {removing?.name ?? ''}?" description="Other devices lose access. The folder and its files stay where they are." error={removeError} onclose={() => (removing = null)}>
   <span class="mono break-anywhere">{removing?.path}</span>
   {#snippet footer()}
     <button class="btn" onclick={() => (removing = null)}>Cancel</button>

@@ -1,8 +1,10 @@
 <!-- ./src/lib/ui/TrafficCard.svelte -->
 <!-- Traffic counters of the Tailscale client (tailscale metrics print, parsed in metrics.rs). -->
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { RefreshCw } from '@lucide/svelte';
+  import { tailnet } from '../state/app.svelte';
+  import { latest } from '../latest';
   import { errorMessage, fetchClientMetrics } from '../tauriApi';
   import { formatBytes } from '../format';
   import type { ClientMetrics } from '../types';
@@ -14,18 +16,26 @@
   const real = $derived(data?.dropped.filter((d) => !d.harmless) ?? []);
   const noise = $derived((data?.dropped ?? []).filter((d) => d.harmless).reduce((n, d) => n + d.packets, 0));
 
+  const begin = latest();
   async function load() {
+    const current = begin();
     loading = true;
     try {
-      data = await fetchClientMetrics();
+      const read = await fetchClientMetrics();
+      if (!current()) return;
+      data = read;
       error = '';
     } catch (e) {
-      error = errorMessage(e);
+      if (current()) error = errorMessage(e);
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
-  onMount(load);
+  // Read again when another account is connected, or Tailscale connects or disconnects.
+  $effect(() => {
+    void tailnet.connection;
+    untrack(() => void load());
+  });
 </script>
 
 <section class="card" aria-label="Traffic">

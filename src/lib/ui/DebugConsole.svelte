@@ -7,13 +7,13 @@
   import type { LogEntry, LogLevel } from '../types';
   import CopyButton from './CopyButton.svelte';
 
-  let logs = $state<LogEntry[]>([]);
+  let logs = $state.raw<LogEntry[]>([]);
   let level = $state<LogLevel | 'All'>('All');
   let scroller: HTMLDivElement | undefined = $state();
   let stick = true;
 
   const shown = $derived(level === 'All' ? logs : logs.filter((l) => l.level === level));
-  const asText = $derived(shown.map((l) => `${l.timestamp} [${l.level}] ${l.source}: ${l.message}${l.details ? '\n' + l.details : ''}`).join('\n'));
+  const asText = () => shown.map((l) => `${l.timestamp} [${l.level}] ${l.source}: ${l.message}${l.details ? '\n' + l.details : ''}`).join('\n');
 
   async function toBottom() {
     await tick();
@@ -22,15 +22,24 @@
 
   onMount(() => {
     let unlisten: (() => void) | null = null;
+    let gone = false;
     void getDebugLogs().then((l) => {
-      logs = l;
+      // Entries that arrived while this was read are already in the list.
+      const known = new Set(l.map((e) => e.id));
+      logs = [...l, ...logs.filter((e) => !known.has(e.id))];
       void toBottom();
     });
     void subscribeDebugLogs((e) => {
       logs = [...logs.slice(-499), e];
       void toBottom();
-    }).then((u) => (unlisten = u));
-    return () => unlisten?.();
+    }).then((u) => {
+      if (gone) u?.();
+      else unlisten = u;
+    });
+    return () => {
+      gone = true;
+      unlisten?.();
+    };
   });
 
   async function clear() {

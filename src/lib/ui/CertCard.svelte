@@ -1,9 +1,12 @@
 <!-- ./src/lib/ui/CertCard.svelte -->
 <!-- HTTPS certificate files for this device's tailnet name (tailscale cert, see certs.rs). -->
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { tailnet } from '../state/app.svelte';
+  import { latest } from '../latest';
+  import { untrack } from 'svelte';
   import { Download } from '@lucide/svelte';
-  import { certGet, certSave, errorMessage, openUrl } from '../tauriApi';
+  import { certGet, certSave, errorMessage, pickFolder } from '../tauriApi';
+  import { openLink } from '../links';
   import type { CertView, SavedCert } from '../types';
   import CopyButton from './CopyButton.svelte';
   import Dialog from './Dialog.svelte';
@@ -17,13 +20,31 @@
   let saveError = $state('');
   let saved = $state<SavedCert | null>(null);
 
-  onMount(async () => {
+  const begin = latest();
+  async function load() {
+    const current = begin();
     try {
-      view = await certGet();
+      const read = await certGet();
+      if (!current()) return;
+      view = read;
+      error = '';
     } catch (e) {
-      error = errorMessage(e);
+      if (current()) error = errorMessage(e);
     }
+  }
+  // Read again when another account is connected, or Tailscale connects or disconnects.
+  $effect(() => {
+    void tailnet.connection;
+    untrack(() => void load());
   });
+
+  async function browse() {
+    try {
+      folder = (await pickFolder()) ?? folder;
+    } catch (e) {
+      saveError = errorMessage(e);
+    }
+  }
 
   function start() {
     domain = view?.domains[0] ?? '';
@@ -59,7 +80,7 @@
       <p class="muted">Connect Tailscale to get a certificate.</p>
     {:else if view.domains.length === 0}
       <p>HTTPS certificates are off for your tailnet. A tailnet admin can turn them on in the admin console, under DNS.</p>
-      <div><button class="btn sm" onclick={() => openUrl('https://login.tailscale.com/admin/dns')}>Open DNS settings</button></div>
+      <div><button class="btn sm" onclick={() => openLink('https://login.tailscale.com/admin/dns')}>Open DNS settings</button></div>
     {:else}
       <p>Services shared above get HTTPS on their own. For a web server you run yourself, save a browser-trusted certificate for:</p>
       <div class="row wrap">{#each view.domains as d (d)}<span class="mono break-anywhere">{d}</span><CopyButton value={d} label="Copy {d}" />{/each}</div>
@@ -86,7 +107,7 @@
     {/if}
     <div class="field">
       <label for="cert-folder">Save in folder</label>
-      <input id="cert-folder" class="input mono" autocomplete="off" spellcheck="false" placeholder="~/certs" bind:value={folder} onkeydown={(e) => e.key === 'Enter' && folder.trim() && !saving && save()} />
+      <div class="row"><input id="cert-folder" class="input mono" autocomplete="off" spellcheck="false" placeholder="~/certs" bind:value={folder} onkeydown={(e) => e.key === 'Enter' && folder.trim() && !saving && save()} /><button type="button" class="btn" onclick={browse}>Choose…</button></div>
       <span class="hint">An existing folder. Older files for the same name are replaced.</span>
     </div>
     <p class="hint">Certificates are listed in public logs, so <span class="mono break-anywhere">{domain}</span> becomes publicly known. The device itself does not become reachable.</p>

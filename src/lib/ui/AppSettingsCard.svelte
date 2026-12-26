@@ -4,6 +4,7 @@
   import { onMount } from 'svelte';
   import { BellRing } from '@lucide/svelte';
   import { errorMessage, getAppSettings, setAppSettings, testNotification } from '../tauriApi';
+  import { tailnet, type ThemeChoice } from '../state/app.svelte';
   import { toasts } from '../state/toast.svelte';
   import type { AppSettings, NotificationPrefs } from '../types';
   import Toggle from './Toggle.svelte';
@@ -38,6 +39,12 @@
   const patch = (changes: Partial<AppSettings>) => settings && save({ ...settings, ...changes });
   const patchNotify = (changes: Partial<NotificationPrefs>) => settings && save({ ...settings, notifications: { ...settings.notifications, ...changes } });
 
+  const THEMES: [ThemeChoice, string][] = [
+    ['system', 'System'],
+    ['light', 'Light'],
+    ['dark', 'Dark']
+  ];
+
   const NOTIFY: [keyof NotificationPrefs, string, string][] = [
     ['key_expiry', 'Key expiry', 'A node key (this device or a peer) is about to expire.'],
     ['connection', 'Connection changes', 'Tailscale connected, disconnected or signed out.'],
@@ -51,6 +58,12 @@
 
 <section class="card" aria-label="This app">
   <div class="card-head"><h2>This app</h2></div>
+  <div class="setting">
+    <div class="text"><div class="title">Appearance</div><div class="desc">System follows your desktop's light or dark setting.</div></div>
+    <div class="segmented" role="group" aria-label="Appearance">
+      {#each THEMES as [id, label] (id)}<button type="button" aria-pressed={tailnet.theme === id} onclick={() => tailnet.setTheme(id)}>{label}</button>{/each}
+    </div>
+  </div>
   {#if !settings}
     <div class="empty"><h3>Loading…</h3></div>
   {:else}

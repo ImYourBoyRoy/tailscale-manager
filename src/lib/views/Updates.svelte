@@ -3,7 +3,8 @@
   import { onMount } from 'svelte';
   import { Download, RefreshCw } from '@lucide/svelte';
   import { toasts } from '../state/toast.svelte';
-  import { checkUpdate, errorMessage, openUrl, upgradeTailscale } from '../tauriApi';
+  import { checkUpdate, errorMessage, upgradeTailscale } from '../tauriApi';
+  import { openLink } from '../links';
   import type { UpdateCheckResult } from '../types';
   import Dialog from '../ui/Dialog.svelte';
   import AppUpdateCard from '../ui/AppUpdateCard.svelte';
@@ -15,6 +16,7 @@
   let checking = $state(false);
   let upgrading = $state(false);
   let confirmOpen = $state(false);
+  let upgradeError = $state('');
 
   async function check() {
     checking = true;
@@ -29,13 +31,14 @@
 
   async function upgrade() {
     upgrading = true;
+    upgradeError = '';
     try {
       await upgradeTailscale();
       confirmOpen = false;
       toasts.success('Tailscale upgraded');
       await check();
     } catch (e) {
-      toasts.error(errorMessage(e));
+      upgradeError = errorMessage(e);
     } finally {
       upgrading = false;
     }
@@ -44,7 +47,7 @@
   onMount(check);
 </script>
 
-<div class="page">
+<div class="page form">
   <PageHeader title="Updates" subtitle="Tailscale Manager itself, and the Tailscale client on this device." />
 
   <AppUpdateCard />
@@ -55,15 +58,15 @@
   {#if info && !info.is_installed}
     <div class="banner warn" role="status">
       <div class="grow"><strong>Tailscale isn't installed.</strong> <span class="muted">Install it to use this app.</span></div>
-      <button class="btn sm primary" onclick={() => openUrl('https://tailscale.com/download')}>Download</button>
+      <button class="btn sm primary" onclick={() => openLink('https://tailscale.com/download')}>Download</button>
     </div>
   {:else if info?.update_available}
     <div class="banner info" role="status">
       <div class="grow"><strong>Update available.</strong> <span class="muted">{info.installed_version} → {info.candidate_version}</span></div>
       {#if info.can_upgrade}
-        <button class="btn sm primary" onclick={() => (confirmOpen = true)}><Download size={14} /> Update</button>
+        <button class="btn sm primary" onclick={() => { upgradeError = ''; confirmOpen = true; }}><Download size={14} /> Update</button>
       {:else}
-        <button class="btn sm" onclick={() => openUrl('https://tailscale.com/download')}>Download page</button>
+        <button class="btn sm" onclick={() => openLink('https://tailscale.com/download')}>Download page</button>
       {/if}
     </div>
     {#if info.advice}<p class="hint">{info.advice}</p>{/if}
@@ -87,13 +90,13 @@
       </dl>
     </div>
   </section>
+
+  <p class="hint">
+    Tailscale Manager is an unofficial app for managing Tailscale. It is not affiliated with, or endorsed by, Tailscale Inc. “Tailscale” is a trademark of Tailscale Inc.
+  </p>
 </div>
 
-<p class="hint page-foot">
-  Tailscale Manager is an unofficial app for managing Tailscale. It is not affiliated with, or endorsed by, Tailscale Inc. “Tailscale” is a trademark of Tailscale Inc.
-</p>
-
-<Dialog open={confirmOpen} title="Update Tailscale?" description="Your system may ask for administrator approval. The connection may drop briefly." onclose={() => (confirmOpen = false)}>
+<Dialog open={confirmOpen} title="Update Tailscale?" description="Your system may ask for administrator approval. The connection may drop briefly." error={upgradeError} onclose={() => (confirmOpen = false)}>
   <span class="muted">{info?.installed_version} → {info?.candidate_version}</span>
   {#snippet footer()}
     <button class="btn" onclick={() => (confirmOpen = false)}>Cancel</button>

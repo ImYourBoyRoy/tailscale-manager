@@ -5,7 +5,8 @@
   import { admin } from '../state/admin.svelte';
   import { tailnet } from '../state/app.svelte';
   import { toasts } from '../state/toast.svelte';
-  import { adminCreateAuthKey, checkAdminAccess, errorMessage, getAdminScopes, openUrl, removeAdminCredential, setAdminCapabilities, setAdminCredential } from '../tauriApi';
+  import { adminCreateAuthKey, checkAdminAccess, errorMessage, getAdminScopes, removeAdminCredential, setAdminCapabilities, setAdminCredential } from '../tauriApi';
+  import { openLink } from '../links';
   import type { AccountView, AdminCapability, AdminCheck, AuthKeyCreated, ScopeRow } from '../types';
   import CopyButton from './CopyButton.svelte';
   import Dialog from './Dialog.svelte';
@@ -15,7 +16,6 @@
   /** The OAuth scopes a capability needs; Rust owns the list so the UI, the errors and the docs agree. */
   const scopesFor = (cap: AdminCapability) => scopeRows.find((r) => r.capability === cap)?.scopes ?? [];
   onMount(() => {
-    admin.start();
     getAdminScopes().then((r) => (scopeRows = r)).catch(() => {});
   });
 
@@ -58,14 +58,19 @@
   }
 
   // ---- capability toggles ----
+  /** Account whose switches are being saved: a second flip would be computed from the old set and undo the first. */
+  let savingCaps = $state('');
   async function setCap(a: AccountView, cap: AdminCapability, on: boolean) {
     const cur = admin.of(a.key);
     const next = { read: cur.read, approve_routes: cur.approve_routes, propose_policy: cur.propose_policy, devices: cur.devices, [cap]: on };
+    savingCaps = a.key;
     try {
       admin.settings = { ...admin.settings, [a.key]: await setAdminCapabilities(a.key, next) };
       if (cap === 'read' && on) void admin.refreshDevices(a.key);
     } catch (e) {
       toasts.error(errorMessage(e));
+    } finally {
+      savingCaps = '';
     }
   }
 
@@ -95,21 +100,28 @@
   }
 
   // ---- remove ----
-  let removing = $state<AccountView | null>(null);
+  let removing = $state.raw<AccountView | null>(null);
+  let removeError = $state('');
+  let removeBusy = $state(false);
   async function confirmRemove() {
-    if (!removing) return;
+    const target = removing;
+    if (!target) return;
+    removeError = '';
+    removeBusy = true;
     try {
-      await removeAdminCredential(removing.key);
+      await removeAdminCredential(target.key);
       await admin.refresh();
-      toasts.success(`Admin access removed for ${tailnet.accountName(removing)}`);
-      removing = null;
+      toasts.success(`Admin access removed for ${tailnet.accountName(target)}`);
+      if (removing === target) removing = null;
     } catch (e) {
-      toasts.error(errorMessage(e));
+      removeError = errorMessage(e);
+    } finally {
+      removeBusy = false;
     }
   }
 
   // ---- auth keys (shown once, never stored) ----
-  let keyTarget = $state<AccountView | null>(null);
+  let keyTarget = $state.raw<AccountView | null>(null);
   let keyDays = $state(1);
   let keyReusable = $state(false);
   let keyEphemeral = $state(false);
@@ -133,12 +145,15 @@
     created = null; // the secret leaves memory with the dialog
   }
   async function createKey() {
-    if (!keyTarget) return;
+    const target = keyTarget;
+    if (!target) return;
     keyBusy = true;
     keyError = '';
     try {
       const tags = keyTags.split(/[\s,]+/).filter(Boolean);
-      created = await adminCreateAuthKey(keyTarget.key, { expiry_days: keyDays, reusable: keyReusable, ephemeral: keyEphemeral, preauthorized: keyPreauth, tags, description: keyDescription });
+      const key = await adminCreateAuthKey(target.key, { expiry_days: keyDays, reusable: keyReusable, ephemeral: keyEphemeral, preauthorized: keyPreauth, tags, description: keyDescription });
+      if (keyTarget === target) created = key;
+      else toasts.info('An auth key was created after its window was closed, so it cannot be shown. Revoke it in the admin console.');
     } catch (e) {
       keyError = errorMessage(e);
     } finally {
@@ -174,7 +189,7 @@
           {#if s.credential}
             <button class="btn sm" onclick={() => runCheck(a)} disabled={checking}><ShieldCheck size={14} /> {checking && checkTarget?.key === a.key ? 'Checking…' : 'Check'}</button>
             {#if s.devices}<button class="btn sm" onclick={() => openKey(a)}><KeyRound size={14} /> Auth key</button>{/if}
-            <button class="btn sm danger-outline" onclick={() => (removing = a)}><Trash2 size={14} /> Remove</button>
+            <button class="btn sm danger-outline" onclick={() => { removeError = ''; removing = a; }}><Trash2 size={14} /> Remove</button>
           {:else}
             <button class="btn sm" onclick={() => openSetup(a)}><ShieldCheck size={14} /> Set up</button>
           {/if}
@@ -186,7 +201,7 @@
                 <div class="title">{c.title} {#if !c.agents}<span class="badge">window only</span>{/if}</div>
                 <div class="desc">{c.desc} {#if scopesFor(c.cap).length}Scopes: {#each scopesFor(c.cap) as sc, i (sc)}<span class="mono">{sc}</span>{i < scopesFor(c.cap).length - 1 ? ', ' : '.'}{/each}{/if}</div>
               </div>
-              <Toggle checked={s[c.cap]} label="{c.title} for {tailnet.accountName(a)}" disabled={c.cap !== 'read' && !s.read} onchange={(on) => setCap(a, c.cap, on)} />
+              <Toggle checked={s[c.cap]} label="{c.title} for {tailnet.accountName(a)}" disabled={savingCaps === a.key || (c.cap !== 'read' && !s.read)} onchange={(on) => setCap(a, c.cap, on)} />
             </div>
           {/each}
         {/if}
@@ -209,7 +224,7 @@
   </div>
   <p class="hint">
     {#if kind === 'oauth'}Recommended: it does not expire and its scopes are limited to what you pick. Typical scopes: <span class="mono">devices:core:read</span>, <span class="mono">devices:routes</span>, <span class="mono">policy_file</span> (read, validate and apply), and for device management <span class="mono">devices:core</span> and <span class="mono">auth_keys</span> (Tailscale requires tags on those).{:else}Acts with your whole user's permissions and expires after at most 90 days; it cannot be limited to scopes.{/if}
-    <button class="btn sm ghost" onclick={() => openUrl(kind === 'oauth' ? 'https://login.tailscale.com/admin/settings/trust-credentials' : 'https://login.tailscale.com/admin/settings/keys')}><ExternalLink size={13} /> Open admin console</button>
+    <button class="btn sm ghost" onclick={() => openLink(kind === 'oauth' ? 'https://login.tailscale.com/admin/settings/trust-credentials' : 'https://login.tailscale.com/admin/settings/keys')}><ExternalLink size={13} /> Open admin console</button>
   </p>
   {#if kind === 'oauth'}
     <div class="field">
@@ -251,11 +266,11 @@
 </Dialog>
 
 <!-- Remove -->
-<Dialog open={removing !== null} title="Remove admin access for {removing ? tailnet.accountName(removing) : ''}?" description="Deletes the credential from your keychain, turns every capability off and discards a pending policy change. The credential itself stays valid in Tailscale: revoke it there too if you no longer need it." onclose={() => (removing = null)}>
+<Dialog open={removing !== null} title="Remove admin access for {removing ? tailnet.accountName(removing) : ''}?" description="Deletes the credential from your keychain, turns every capability off and discards a pending policy change. The credential itself stays valid in Tailscale: revoke it there too if you no longer need it." error={removeError} onclose={() => (removing = null)}>
   <span class="muted">The read-only live view credential is not affected.</span>
   {#snippet footer()}
     <button class="btn" onclick={() => (removing = null)}>Cancel</button>
-    <button class="btn danger" onclick={confirmRemove}><Trash2 size={14} /> Remove</button>
+    <button class="btn danger" onclick={confirmRemove} disabled={removeBusy}><Trash2 size={14} /> {removeBusy ? 'Removing…' : 'Remove'}</button>
   {/snippet}
 </Dialog>
 

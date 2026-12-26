@@ -4,7 +4,8 @@
   import { ChevronDown, ChevronRight, ExternalLink, LogIn, LogOut, Pencil, Plus, Radio, ShieldCheck, Trash2 } from '@lucide/svelte';
   import { tailnet } from '../state/app.svelte';
   import { toasts } from '../state/toast.svelte';
-  import { addAccount, cancelLogin, errorMessage, fetchOperatorStatus, generateAuthUrl, grantOperator, listAccounts, openUrl, refreshLiveAccounts, removeAccountApi, setAccountApi, tailscaleLogout } from '../tauriApi';
+  import { addAccount, cancelLogin, errorMessage, fetchOperatorStatus, generateAuthUrl, grantOperator, listAccounts, refreshLiveAccounts, removeAccountApi, setAccountApi, tailscaleLogout } from '../tauriApi';
+  import { openLink } from '../links';
   import { relativeTime } from '../format';
   import type { OperatorStatus } from '../types';
   import type { AccountView } from '../types';
@@ -25,6 +26,8 @@
   let loginServer = $state('');
   let flowError = $state('');
   let poll: ReturnType<typeof setInterval> | null = null;
+  /** Counts sign-in attempts, so an answer that arrives after Cancel (or for an older attempt) is dropped. */
+  let attempt = 0;
   let giveUp: ReturnType<typeof setTimeout> | null = null;
 
   function stopPoll() {
@@ -32,20 +35,30 @@
     if (giveUp) clearTimeout(giveUp);
     poll = giveUp = null;
   }
-  onDestroy(stopPoll);
+  onDestroy(() => {
+    if (flow !== null) closeFlow(true);
+  });
 
   async function startFlow(kind: Flow) {
+    if (starting) return;
+    const mine = ++attempt;
     starting = true;
     flowError = '';
     try {
       const before = tailnet.accounts.length;
       const beforeKey = tailnet.activeAccount?.key;
-      authUrl = kind === 'add' ? await addAccount(loginServer) : await generateAuthUrl();
+      const url = kind === 'add' ? await addAccount(loginServer) : await generateAuthUrl();
+      if (mine !== attempt) {
+        void cancelLogin().catch(() => {}); // cancelled while the link was being made
+        return;
+      }
+      authUrl = url;
       stopPoll();
       poll = setInterval(async () => {
         try {
           const now = await listAccounts();
           await tailnet.refresh();
+          if (mine !== attempt) return;
           const finished = kind === 'add' ? now.length > before || (now.find((a) => a.selected)?.key ?? '') !== (beforeKey ?? '') : tailnet.running;
           if (finished) {
             stopPoll();
@@ -63,6 +76,7 @@
         closeFlow(true);
       }, 300_000);
     } catch (e) {
+      if (mine !== attempt) return;
       if (kind === 'add') {
         // Keep the dialog open so a mistyped server address can be corrected.
         flowError = errorMessage(e);
@@ -85,14 +99,15 @@
   }
 
   function closeFlow(cancel: boolean) {
+    attempt++;
     stopPoll();
-    if (cancel) void cancelLogin();
+    if (cancel) void cancelLogin().catch(() => {});
     flow = null;
     authUrl = null;
   }
 
   // ---- live view via the Tailscale API (credential kept in the OS keychain) ----
-  let apiTarget = $state<AccountView | null>(null);
+  let apiTarget = $state.raw<AccountView | null>(null);
   let apiKind = $state<'api_key' | 'oauth'>('api_key');
   let apiSecret = $state('');
   let apiClientId = $state('');
@@ -111,13 +126,14 @@
     apiSecret = ''; // never keep a pasted secret around longer than needed
   }
   async function saveApi() {
-    if (!apiTarget) return;
+    const target = apiTarget;
+    if (!target) return;
     apiBusy = true;
     apiError = '';
     try {
-      const check = await setAccountApi(apiTarget.key, { kind: apiKind, secret: apiSecret, client_id: apiKind === 'oauth' ? apiClientId : undefined });
+      const check = await setAccountApi(target.key, { kind: apiKind, secret: apiSecret, client_id: apiKind === 'oauth' ? apiClientId : undefined });
       toasts.success(`Live view enabled: ${check.device_count} devices (${check.online_count} online)`);
-      closeApi();
+      if (apiTarget === target) closeApi();
       await refreshLiveAccounts().catch(() => []);
       await tailnet.refreshAccounts();
     } catch (e) {
@@ -141,6 +157,7 @@
   let labelDraft = $state('');
   let removing = $state<AccountView | null>(null);
   let signOutOpen = $state(false);
+  let signOutError = $state('');
   let working = $state(false);
   // Accounts whose live view is not available (custom control server), with Rust's explanation.
   const liveViewBlocked = $derived(tailnet.accounts.filter((a) => a.live_view_blocked && !a.selected));
@@ -163,13 +180,14 @@
   }
   async function signOut() {
     working = true;
+    signOutError = '';
     try {
       await tailscaleLogout();
       signOutOpen = false;
       toasts.success('Signed out of the active account');
       await Promise.all([tailnet.refresh(), tailnet.refreshAccounts()]);
     } catch (e) {
-      toasts.error(errorMessage(e));
+      signOutError = errorMessage(e);
     } finally {
       working = false;
     }
@@ -246,7 +264,7 @@
                 </td>
                 <td class="nowrap">
                   {#if a.selected}
-                    {tailnet.online.length} online of {tailnet.peers.length}
+                    {tailnet.onlineCount} of {tailnet.deviceCount} online
                   {:else if a.synced_at}
                     {a.device_count} <span class="faint">· {a.snapshot_source === 'api' ? 'via API' : 'snapshot'} {relativeTime(new Date(a.synced_at).toISOString())}</span>
                   {:else}<span class="faint">not synced yet</span>{/if}
@@ -264,7 +282,7 @@
                   {/if}
                   <button class="btn sm ghost icon" aria-label="Rename {tailnet.accountName(a)}" title="Rename" onclick={() => startRename(a)}><Pencil size={14} /></button>
                   {#if a.selected}
-                    <button class="btn sm danger-outline" onclick={() => (signOutOpen = true)}><LogOut size={14} /> Sign out</button>
+                    <button class="btn sm danger-outline" onclick={() => { signOutError = ''; signOutOpen = true; }}><LogOut size={14} /> Sign out</button>
                   {:else}
                     <button class="btn sm danger-outline" onclick={() => (removing = a)}><Trash2 size={14} /> Remove</button>
                   {/if}
@@ -315,10 +333,10 @@
     <section class="card" aria-label="Admin console">
       <div class="card-head"><h2>Admin console</h2></div>
       <div class="card-body row wrap">
-        <button class="btn" onclick={() => openUrl(admin.machines)}><ExternalLink size={14} /> Machines</button>
-        <button class="btn" onclick={() => openUrl(admin.acls)}><ExternalLink size={14} /> Access controls</button>
-        <button class="btn" onclick={() => openUrl(admin.dns)}><ExternalLink size={14} /> DNS</button>
-        <button class="btn" onclick={() => openUrl(admin.keys)}><ExternalLink size={14} /> Keys</button>
+        <button class="btn" onclick={() => openLink(admin.machines)}><ExternalLink size={14} /> Machines</button>
+        <button class="btn" onclick={() => openLink(admin.acls)}><ExternalLink size={14} /> Access controls</button>
+        <button class="btn" onclick={() => openLink(admin.dns)}><ExternalLink size={14} /> DNS</button>
+        <button class="btn" onclick={() => openLink(admin.keys)}><ExternalLink size={14} /> Keys</button>
       </div>
     </section>
   {:else if tailnet.activeAccount?.control.custom}
@@ -363,7 +381,7 @@
     <div class="row gap-6">
       <span class="mono truncate">{authUrl}</span>
       <CopyButton value={authUrl} label="Copy sign-in link" />
-      <button class="btn sm" onclick={() => openUrl(authUrl as string)}><ExternalLink size={14} /> Open again</button>
+      <button class="btn sm" onclick={() => openLink(authUrl as string)}><ExternalLink size={14} /> Open again</button>
     </div>
     {#if loginServer.trim()}<p class="hint">The page on your server explains how to approve this device (for Headscale, an administrator registers it on the server).</p>{/if}
     <p class="muted" role="status">Waiting for you to finish in the browser… this window closes by itself.</p>
@@ -390,7 +408,7 @@
   </div>
   <p class="hint">
     {#if apiKind === 'api_key'}Simplest. Create a token in the admin console (Settings → Keys). Tokens expire after at most 90 days.{:else}Does not expire. Create an OAuth client with only the <span class="mono">devices:core:read</span> scope.{/if}
-    <button class="btn sm ghost" onclick={() => openUrl(apiKind === 'api_key' ? 'https://login.tailscale.com/admin/settings/keys' : 'https://login.tailscale.com/admin/settings/trust-credentials')}><ExternalLink size={13} /> Open admin console</button>
+    <button class="btn sm ghost" onclick={() => openLink(apiKind === 'api_key' ? 'https://login.tailscale.com/admin/settings/keys' : 'https://login.tailscale.com/admin/settings/trust-credentials')}><ExternalLink size={13} /> Open admin console</button>
   </p>
   {#if apiKind === 'oauth'}
     <div class="field">
@@ -433,7 +451,7 @@
 </Dialog>
 
 <!-- Sign out (active account) -->
-<Dialog open={signOutOpen} title="Sign out of the active account?" description="This disconnects the device and expires its node key. You will need to sign in again to reconnect with this account." onclose={() => (signOutOpen = false)}>
+<Dialog open={signOutOpen} title="Sign out of the active account?" description="This disconnects the device and expires its node key. You will need to sign in again to reconnect with this account." error={signOutError} onclose={() => (signOutOpen = false)}>
   <span class="muted">Other signed-in accounts stay available to switch to.</span>
   {#snippet footer()}
     <button class="btn" onclick={() => (signOutOpen = false)}>Cancel</button>

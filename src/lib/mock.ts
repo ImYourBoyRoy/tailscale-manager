@@ -39,6 +39,8 @@ import type {
   UpdatePhase,
   Warning,
   DerpRegion,
+  HistoryEntry,
+  Throughput,
   NetcheckResult,
   PingResult,
   ServeAddRequest,
@@ -136,6 +138,7 @@ const personalStatus = (): TailscaleStatus => ({
       OS: 'iOS',
       ip: '100.64.0.12',
       Relay: 'chi',
+      Active: true,
       RxBytes: 12_400_000,
       TxBytes: 3_100_000,
       LastHandshake: iso(180_000),
@@ -426,7 +429,36 @@ function insightsOf(status: TailscaleStatus): Insights {
 
 export const mockBundle = (): StatusBundle => {
   const status = mockStatus();
-  return { status, insights: insightsOf(status), updated_at: Date.now() };
+  return { status, insights: insightsOf(status), live: liveOf(status), updated_at: Date.now() };
+};
+
+/** A believable, repeatable traffic curve per device. */
+let tick = 0;
+function liveOf(status: TailscaleStatus): Throughput {
+  tick++;
+  const peers: Throughput['peers'] = {};
+  const wave = (n: number, speed: number) => Math.max(0, Math.sin(tick / speed + n) + Math.sin(tick / (speed * 2.7) + n * 2) * 0.6 + 0.5);
+  Object.values(status.Peer ?? {}).forEach((p, i) => {
+    if (!p.Online || !p.Active) return;
+    const size = Math.min(1, (p.RxBytes ?? 0) / 4e11) + 0.08;
+    peers[p.ID] = { rx: wave(i, 3) * size * 9e6, tx: wave(i + 4, 5) * size * 2.6e6 };
+  });
+  const sum = (k: 'rx' | 'tx') => Object.values(peers).reduce((n, r) => n + r[k], 0);
+  return { rx: sum('rx'), tx: sum('tx'), peers };
+}
+
+export const mockHistory = (): HistoryEntry[] => {
+  const e = (id: number, minutes: number, kind: HistoryEntry['kind'], tone: HistoryEntry['tone'], text: string, host?: string): HistoryEntry => ({ id, at: now - minutes * 60_000, kind, tone, text, peer: host ? `n${host}CNTRL` : null });
+  return [
+    e(8, 2, 'path', 'ok', 'nas is now connected directly', 'nas'),
+    e(7, 3, 'path', 'warn', 'nas fell back to a relay', 'nas'),
+    e(6, 11, 'device', 'ok', 'iphone came online', 'iphone'),
+    e(5, 48, 'exit', 'muted', 'Exit node turned off'),
+    e(4, 95, 'exit', 'ok', 'Internet traffic now goes through vps-frankfurt', 'vps-frankfurt'),
+    e(3, 130, 'device', 'muted', 'win-laptop went offline', 'win-laptop'),
+    e(2, 190, 'connection', 'ok', 'Connected to your tailnet'),
+    e(1, 191, 'connection', 'warn', 'Disconnected from your tailnet')
+  ];
 };
 
 export const mockDiagnostics = (): Diagnostics => ({

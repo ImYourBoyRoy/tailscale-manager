@@ -15,55 +15,80 @@
   --font-sans: system-ui, -apple-system, 'Segoe UI Variable', 'Segoe UI', 'Cantarell', 'Ubuntu', 'Noto Sans', sans-serif;
   --font-mono: ui-monospace, 'SF Mono', 'Cascadia Mono', 'JetBrains Mono', 'DejaVu Sans Mono', Menlo, Consolas, monospace;
 
-  /* surfaces + lines (light) */
-  --bg: #f5f6f8;
+  /* surfaces, back to front (light) */
+  --chrome: #e9ebf0;
+  --bg: #f5f6f9;
   --surface: #ffffff;
-  --surface-2: #f0f2f5;
-  --surface-hover: #e9ecf1;
-  --border: #d8dce3;
-  --border-strong: #bcc2cc;
+  --surface-2: #f3f5f8;
+  --surface-hover: #eaedf3;
+  --border: #dde1e8;
+  --border-strong: #c2c8d3;
 
   /* text (light) */
-  --text: #14171c;
-  --text-2: #454c58;
-  --text-3: #5d6573;
+  --text: #14171d;
+  --text-2: #434a57;
+  --text-3: #5b6371;
 
   /* accent (light) */
-  --accent: #1d4ed8;
-  --accent-fill: #1d4ed8;
-  --accent-fill-hover: #1a44bd;
-  --accent-soft: #e6edfc;
+  --accent: #2150cf;
+  --accent-fill: #2656d8;
+  --accent-fill-top: #3a69e6;
+  --accent-fill-hover: #1f4cc6;
+  --accent-soft: #e3ebfd;
+  --accent-line: #b5c8f8;
 
   /* status (light) */
-  --ok: #15703a;
-  --ok-soft: #e3f4ea;
-  --warn: #8a5300;
-  --warn-soft: #fbf0dc;
+  --ok: #12703a;
+  --ok-soft: #e0f3e8;
+  --warn: #875100;
+  --warn-soft: #fbf0db;
   --danger: #b42318;
   --danger-soft: #fce8e6;
   --danger-fill: #b42318;
+  --danger-fill-top: #c93a2e;
 
-  --shadow-pop: 0 8px 28px rgba(16, 24, 40, 0.16);
+  /* controls: a faint top-to-bottom shade and an edge that catches light, like the platform's own buttons */
+  --control-top: #ffffff;
+  --control: #f6f7fa;
+  --edge: rgba(255, 255, 255, 0.85);
+  --well: #e6e9ef;
+  --thumb: #ffffff;
+
+  /* data: received and sent (checked for colour-blind separation on --surface) */
+  --series-in: #2f62d9;
+  --series-out: #0f8f7e;
+  --plot-grid: #e6e9ef;
+
+  /* depth (light) */
+  --shadow-card: 0 1px 2px rgba(20, 28, 48, 0.05), 0 2px 8px rgba(20, 28, 48, 0.04);
+  --shadow-control: 0 1px 1.5px rgba(20, 28, 48, 0.09);
+  --shadow-pop: 0 2px 6px rgba(16, 24, 40, 0.08), 0 14px 40px rgba(16, 24, 40, 0.2);
 
   /* theme-independent colours */
   --on-accent: #ffffff;
   --knob: #ffffff;
-  --backdrop: rgba(8, 10, 14, 0.5);
+  --backdrop: rgba(8, 10, 14, 0.46);
 
   /* shape */
-  --radius: 8px;
-  --radius-sm: 6px;
-  --radius-xs: 4px;
-  --radius-lg: 10px;
+  --radius: 9px;
+  --radius-sm: 7px;
+  --radius-xs: 5px;
+  --radius-lg: 13px;
 
-  /* sizing */
-  --sidebar-w: 224px;
-  --sidebar-w-collapsed: 60px;
-  --target: 36px;
-  --target-sm: 30px;
-  --page-max: 1120px;
+  /* sizing: desktop density. Nothing clickable is smaller than 26px (WCAG 2.2 AA asks for 24). */
+  --sidebar-w: 216px;
+  --sidebar-w-collapsed: 56px;
+  --statusbar-h: 26px;
+  --inspector-w: 348px;
+  --target: 30px;
+  --target-sm: 26px;
+  --page-x: 20px;
+  /* long text lines stop here; tables and charts use the whole window */
+  --page-max: 1560px;
 
   /* stacking */
+  --z-inspector: 20;
+  --z-toolbar: 30;
   --z-menu: 90;
   --z-toast: 100;
   --z-skip: 200;
@@ -81,31 +106,47 @@
   :root:not([data-theme='light']) {
     color-scheme: dark;
 
-    --bg: #0e1013;
-    --surface: #15171b;
-    --surface-2: #1b1e23;
-    --surface-hover: #22262c;
-    --border: #2b2f36;
-    --border-strong: #3a3f48;
+    --chrome: #0c0e12;
+    --bg: #111318;
+    --surface: #181b21;
+    --surface-2: #1e2229;
+    --surface-hover: #252a33;
+    --border: #282d36;
+    --border-strong: #3a414d;
 
-    --text: #e9ebef;
-    --text-2: #a9b0bb;
-    --text-3: #8d95a1;
+    --text: #eceef2;
+    --text-2: #aeb5c1;
+    --text-3: #8f97a5;
 
-    --accent: #7aa7ff;
-    --accent-fill: #2f6be0;
-    --accent-fill-hover: #3a76ee;
-    --accent-soft: #1a2338;
+    --accent: #86adff;
+    --accent-fill: #2d66dc;
+    --accent-fill-top: #386cdd;
+    --accent-fill-hover: #346ada;
+    --accent-soft: #1b2743;
+    --accent-line: #34509a;
 
     --ok: #5fd68d;
-    --ok-soft: #14281d;
+    --ok-soft: #15291e;
     --warn: #f0b84a;
-    --warn-soft: #2c2412;
-    --danger: #ff8a80;
-    --danger-soft: #2d1816;
-    --danger-fill: #c0372d;
+    --warn-soft: #2d2513;
+    --danger: #ff8f85;
+    --danger-soft: #301a18;
+    --danger-fill: #bd362c;
+    --danger-fill-top: #cb443a;
 
-    --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.55);
+    --control-top: #2a2f38;
+    --control: #23272f;
+    --edge: rgba(255, 255, 255, 0.055);
+    --well: #0d0f13;
+    --thumb: #333944;
+
+    --series-in: #5b8dff;
+    --series-out: #1fa88f;
+    --plot-grid: #242932;
+
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 10px rgba(0, 0, 0, 0.16);
+    --shadow-control: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --shadow-pop: 0 2px 8px rgba(0, 0, 0, 0.4), 0 18px 48px rgba(0, 0, 0, 0.6);
   }
 }
 
@@ -113,29 +154,45 @@
 :root[data-theme='dark'] {
   color-scheme: dark;
 
-  --bg: #0e1013;
-  --surface: #15171b;
-  --surface-2: #1b1e23;
-  --surface-hover: #22262c;
-  --border: #2b2f36;
-  --border-strong: #3a3f48;
+  --chrome: #0c0e12;
+  --bg: #111318;
+  --surface: #181b21;
+  --surface-2: #1e2229;
+  --surface-hover: #252a33;
+  --border: #282d36;
+  --border-strong: #3a414d;
 
-  --text: #e9ebef;
-  --text-2: #a9b0bb;
-  --text-3: #8d95a1;
+  --text: #eceef2;
+  --text-2: #aeb5c1;
+  --text-3: #8f97a5;
 
-  --accent: #7aa7ff;
-  --accent-fill: #2f6be0;
-  --accent-fill-hover: #3a76ee;
-  --accent-soft: #1a2338;
+  --accent: #86adff;
+  --accent-fill: #2d66dc;
+  --accent-fill-top: #386cdd;
+  --accent-fill-hover: #346ada;
+  --accent-soft: #1b2743;
+  --accent-line: #34509a;
 
   --ok: #5fd68d;
-  --ok-soft: #14281d;
+  --ok-soft: #15291e;
   --warn: #f0b84a;
-  --warn-soft: #2c2412;
-  --danger: #ff8a80;
-  --danger-soft: #2d1816;
-  --danger-fill: #c0372d;
+  --warn-soft: #2d2513;
+  --danger: #ff8f85;
+  --danger-soft: #301a18;
+  --danger-fill: #bd362c;
+  --danger-fill-top: #cb443a;
 
-  --shadow-pop: 0 8px 28px rgba(0, 0, 0, 0.55);
+  --control-top: #2a2f38;
+  --control: #23272f;
+  --edge: rgba(255, 255, 255, 0.055);
+  --well: #0d0f13;
+  --thumb: #333944;
+
+  --series-in: #5b8dff;
+  --series-out: #1fa88f;
+  --plot-grid: #242932;
+
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 2px 10px rgba(0, 0, 0, 0.16);
+  --shadow-control: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --shadow-pop: 0 2px 8px rgba(0, 0, 0, 0.4), 0 18px 48px rgba(0, 0, 0, 0.6);
 }

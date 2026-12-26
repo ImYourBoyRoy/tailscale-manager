@@ -4,7 +4,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { CircleAlert, CircleCheck, Download, ExternalLink, RefreshCw, RotateCw } from '@lucide/svelte';
-  import { errorMessage, getAppSettings, openUrl, setAppSettings } from '../tauriApi';
+  import { errorMessage, getAppSettings, setAppSettings } from '../tauriApi';
+  import { openLink } from '../links';
   import { formatBytes, relativeTime } from '../format';
   import { tailnet } from '../state/app.svelte';
   import { toasts } from '../state/toast.svelte';
@@ -64,7 +65,7 @@
       <div class="banner" role="status">
         <CircleCheck size={16} class="text-ok" />
         <div class="grow"><strong>Updated to {u.current_version}.</strong> <span class="muted">You were on {u.just_updated}.</span></div>
-        <button class="btn sm" onclick={() => openUrl(`${u.releases_url}/tag/v${u.current_version}`)}><ExternalLink size={14} /> What's new</button>
+        <button class="btn sm" onclick={() => openLink(`${u.releases_url}/tag/v${u.current_version}`)}><ExternalLink size={14} /> What's new</button>
         <button class="btn sm" onclick={() => tailnet.dismissUpdateNotice()}>Dismiss</button>
       </div>
     {/if}
@@ -82,7 +83,7 @@
           <button class="btn sm primary" onclick={() => tailnet.downloadAppUpdate()}><Download size={14} /> Download and install</button>
           {#if !u.skipped}<button class="btn sm" onclick={() => release && tailnet.skipAppUpdate(release.version)}>Skip this version</button>{/if}
         {:else}
-          <button class="btn sm primary" onclick={() => release && openUrl(release.url)}><ExternalLink size={14} /> Open release page</button>
+          <button class="btn sm primary" onclick={() => release && openLink(release.url)}><ExternalLink size={14} /> Open release page</button>
         {/if}
       </div>
     {:else if phase?.kind === 'downloading'}

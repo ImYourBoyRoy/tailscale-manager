@@ -25,6 +25,8 @@ export interface MenuInput {
   /** The device row under the pointer, if any. */
   peer: TailscalePeer | null;
   favorite: boolean;
+  /** The device accepts Tailscale SSH. */
+  ssh?: boolean;
   view: ViewId;
   /** Whether Tailscale is connected. */
   running: boolean;
@@ -58,7 +60,7 @@ export function buildMenu(input: MenuInput, a: MenuActions): MenuItem[] {
   }
   if (input.peer) {
     const peer = input.peer;
-    const device: MenuItem[] = deviceCommandSpecs([peer]).map((s) => ({
+    const device: MenuItem[] = deviceCommandSpecs([peer], () => input.ssh === true).map((s) => ({
       id: s.id,
       label: deviceLabel(s.action, peer),
       run: () => a.device(s.action, peer)
@@ -94,6 +96,10 @@ export function buildMenu(input: MenuInput, a: MenuActions): MenuItem[] {
 /** Short labels: the menu already sits on the device's row, so the host name is implied. */
 function deviceLabel(action: DeviceAction, peer: TailscalePeer): string {
   switch (action) {
+    case 'details':
+      return 'Show details';
+    case 'ssh':
+      return 'Open SSH in terminal';
     case 'ping':
       return 'Ping';
     case 'copy-ip':

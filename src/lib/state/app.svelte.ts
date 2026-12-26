@@ -14,6 +14,10 @@ import {
   onNavigate,
   skipAppUpdate as skipAppUpdateCmd,
   fetchPrefs,
+  getHistory,
+  onHistoryUpdate,
+  openSsh,
+  sendFile,
   fetchStatusBundle,
   getAccountSnapshots,
   getFavorites,
@@ -38,6 +42,8 @@ import type {
   AccountSnapshot,
   AccountView,
   AppUpdateState,
+  HistoryEntry,
+  Throughput,
   Insights,
   StatusBundle,
   TailscalePeer,
@@ -66,6 +72,32 @@ export type PeerPath = 'direct' | 'relay' | 'idle' | 'offline';
 
 const PREFS_MAX_AGE_MS = 10_000;
 
+/** One reading of the traffic rate, in bytes per second. */
+export interface TrafficSample {
+  t: number;
+  rx: number;
+  tx: number;
+}
+/** Readings kept for the graphs: about five minutes at the visible cadence. */
+export const TRAFFIC_SAMPLES = 75;
+const NO_TRAFFIC: Throughput = { rx: 0, tx: 0, peers: {} };
+
+/** What the send dialog should open with. */
+export interface SendRequest {
+  peer: TailscalePeer;
+  paths: string[];
+  error?: string;
+}
+/** A transfer running in the background. */
+export interface Sending {
+  id: number;
+  name: string;
+  done: number;
+  total: number;
+}
+
+const fileName = (path: string) => path.split(/[\\/]/).pop() || path;
+
 const VIEWS: ViewId[] = ['overview', 'devices', 'exitnodes', 'settings', 'network', 'account', 'updates', 'agents', 'sharing', 'policy'];
 
 function load(key: string): string | null {
@@ -89,19 +121,26 @@ export function peerPath(p: TailscalePeer): PeerPath {
 }
 
 class TailnetStore {
-  status = $state<TailscaleStatus | null>(null);
+  // Raw state: these objects are only ever replaced, and wrapping every device in a proxy on each push is wasted work.
+  status = $state.raw<TailscaleStatus | null>(null);
   /** Counts, per-device path/key state and warnings, all computed by the backend. */
-  insights = $state<Insights | null>(null);
-  prefs = $state<TailscalePrefs | null>(null);
+  insights = $state.raw<Insights | null>(null);
+  prefs = $state.raw<TailscalePrefs | null>(null);
+  /** Traffic right now, and the readings behind the graphs. */
+  live = $state.raw<Throughput>(NO_TRAFFIC);
+  traffic = $state.raw<TrafficSample[]>([]);
+  #peerTraffic = new Map<string, TrafficSample[]>();
+  /** What happened since the app started, newest first. */
+  history = $state.raw<HistoryEntry[]>([]);
   loaded = $state(false);
   busy = $state(false);
   error = $state<string | null>(null);
   lastUpdated = $state(0);
 
   /** Accounts signed in on this device (Tailscale connects to one at a time). */
-  accounts = $state<AccountView[]>([]);
+  accounts = $state.raw<AccountView[]>([]);
   /** Last-seen devices per account key, captured while each account was active. */
-  snapshots = $state<Record<string, AccountSnapshot>>({});
+  snapshots = $state.raw<Record<string, AccountSnapshot>>({});
   accountBusy = $state(false);
 
   /** Updates of this app: the backend owns the flow and pushes the whole state. */
@@ -111,8 +150,14 @@ class TailnetStore {
   filesWaiting = $state<WaitingFile[]>([]);
   /** Stable IDs of starred devices (stored by the backend). */
   favorites = $state<string[]>([]);
-  /** A request from elsewhere (the command palette) to open the send-file dialog for this device ID. */
-  sendRequest = $state<string | null>(null);
+  /** Opens the send dialog (from a row, the map, the palette, a right-click or dropped files). */
+  sendRequest = $state.raw<SendRequest | null>(null);
+  /** Transfers running in the background. */
+  sending = $state<Sending[]>([]);
+  /** The device shown in the inspector on the Devices page. */
+  selectedDevice = $state<string | null>(null);
+  /** The device that files are being dragged over. */
+  dropTarget = $state<string | null>(null);
 
   view = $state<ViewId>('overview');
   theme = $state<ThemeChoice>('system');
@@ -127,6 +172,9 @@ class TailnetStore {
   self = $derived(this.status?.Self ?? null);
   peers = $derived(Object.values(this.status?.Peer ?? {}));
   online = $derived(this.peers.filter((p) => p.Online === true));
+  /** Counts with this device included, as every page shows them. */
+  deviceCount = $derived(this.peers.length + (this.self ? 1 : 0));
+  onlineCount = $derived(this.online.length + (this.self?.Online ? 1 : 0));
   tailnet = $derived(this.status?.CurrentTailnet ?? null);
   localIp = $derived(this.status?.TailscaleIPs?.[0] ?? this.self?.TailscaleIPs?.[0] ?? '');
   currentUser = $derived<TailscaleUser | null>(
@@ -141,9 +189,12 @@ class TailnetStore {
   relayed = $derived(this.insights?.relayed ?? 0);
   warnings = $derived(this.insights?.warnings ?? []);
 
-  needsLogin = $derived(
-    this.state === 'NeedsLogin' || this.state === 'NoState' || this.state === 'NeedsMachineAuth'
-  );
+  /** Changes when another account is connected, or on connect and disconnect: what a page read before is then out of date. */
+  connection = $derived(`${this.status?.CurrentTailnet?.Name ?? ''}|${this.running}`);
+
+  needsLogin = $derived(this.state === 'NeedsLogin');
+  /** The connection switch can do something: signing in and an admin's approval happen elsewhere. */
+  canToggle = $derived(this.state !== 'NeedsLogin' && this.state !== 'NeedsMachineAuth');
 
   stateLabel = $derived(
     (
@@ -188,12 +239,14 @@ class TailnetStore {
     void this.refreshAccounts();
     void getAppUpdate().then((s) => (this.appUpdate = s)).catch(() => (this.appUpdate = null));
     void this.refreshFilesWaiting();
+    void getHistory().then((h) => (this.history = h)).catch(() => {});
     void getFavorites().then((f) => (this.favorites = f)).catch(() => (this.favorites = []));
 
     // The Rust monitor owns polling and pushes updates; the UI only listens.
     const unsubs: Promise<(() => void) | null>[] = [
       onAppUpdate((s) => (this.appUpdate = s)),
       onFilesWaiting((f) => (this.filesWaiting = f)),
+      onHistoryUpdate((h) => (this.history = h)),
       onNavigate((v) => VIEWS.includes(v as ViewId) && this.go(v as ViewId)),
       onStatusUpdate((b) => this.apply(b)),
       onStatusError((m) => {
@@ -221,9 +274,16 @@ class TailnetStore {
   }
 
   #lastTailnet: string | undefined;
+  #appliedAt = 0;
 
   /** Takes a bundle from the backend (cached, pushed or freshly read). */
   apply(b: StatusBundle) {
+    this.error = null;
+    this.lastUpdated = Date.now();
+    this.loaded = true;
+    // An on-demand refresh delivers the same reading twice (as its answer and as an event); an older one can arrive late.
+    if (b.updated_at <= this.#appliedAt) return;
+    this.#appliedAt = b.updated_at;
     this.status = b.status;
     this.insights = b.insights;
     // A different tailnet means the active account changed (here or via the CLI): re-read accounts.
@@ -231,12 +291,36 @@ class TailnetStore {
     if (this.#lastTailnet !== undefined && tn !== this.#lastTailnet) {
       void this.refreshAccounts();
       void this.refreshPrefs(); // every setting belongs to the account
+      this.traffic = [];
+      this.#peerTraffic.clear();
+      this.selectedDevice = null;
     }
     this.#lastTailnet = tn;
-    this.error = null;
-    this.lastUpdated = Date.now();
-    this.loaded = true;
+    this.sampleTraffic(b);
     this.refreshPrefsIfShown();
+  }
+
+  private sampleTraffic(b: StatusBundle) {
+    const t = b.updated_at;
+    this.live = b.live ?? NO_TRAFFIC;
+    for (const id of Object.keys(this.live.peers)) if (!this.#peerTraffic.has(id)) this.#peerTraffic.set(id, []);
+    for (const [id, samples] of this.#peerTraffic) {
+      const r = this.live.peers[id];
+      samples.push({ t, rx: r?.rx ?? 0, tx: r?.tx ?? 0 });
+      if (samples.length > TRAFFIC_SAMPLES) samples.shift();
+      if (samples.every((s) => s.rx === 0 && s.tx === 0)) this.#peerTraffic.delete(id);
+    }
+    this.traffic = [...this.traffic.slice(1 - TRAFFIC_SAMPLES), { t, rx: this.live.rx, tx: this.live.tx }];
+  }
+
+  /** Recent readings of one device; empty when it has been quiet. */
+  trafficOf(id: string): TrafficSample[] {
+    void this.traffic; // updates with every reading
+    return [...(this.#peerTraffic.get(id) ?? [])];
+  }
+
+  peer(id: string | null): TailscalePeer | undefined {
+    return id ? this.peers.find((p) => p.ID === id) : undefined;
   }
 
   #prefsAt = 0;
@@ -281,7 +365,7 @@ class TailnetStore {
       this.accounts = accounts;
       this.snapshots = snapshots;
     } catch {
-      this.accounts = []; // CLI without `switch` support: the app behaves as single-account
+      // One failed read keeps the last good list. A CLI without `switch` never gave one: single-account behaviour.
     }
   }
 
@@ -403,9 +487,69 @@ class TailnetStore {
     }
   }
 
-  /** Opens the send-file dialog for a device on the Devices page. */
-  requestSend(p: TailscalePeer) {
-    this.sendRequest = p.ID;
+  /** Why files cannot go to a device right now, or null when they can. */
+  sendBlocked(p: TailscalePeer): string | null {
+    if (p.ID === this.self?.ID) return 'That is this device.';
+    if (!this.peer(p.ID)) return 'Switch to the account of that device first: files can only be sent from the connected one.';
+    if (!p.Online) return `${p.HostName} is offline. Try again when it is connected.`;
+    return p.NoFileSharingReason || null;
+  }
+
+  /** Opens the send dialog for a device, optionally with files already chosen. */
+  requestSend(p: TailscalePeer, paths: string[] = []) {
+    const why = this.sendBlocked(p);
+    if (why) {
+      toasts.info(why);
+      return;
+    }
+    // Files dropped while the dialog is open for this device are added to the ones already there.
+    const open = this.sendRequest?.peer.ID === p.ID ? this.sendRequest.paths : [];
+    this.sendRequest = { peer: p, paths: [...new Set([...open, ...paths])] };
+  }
+
+  #nextSend = 1;
+
+  /** Sends files one by one in the background. What could not be sent is offered again, with the reason. */
+  async sendFiles(peer: TailscalePeer, paths: string[]) {
+    const id = this.#nextSend++;
+    this.sending.push({ id, name: peer.HostName, done: 0, total: paths.length });
+    // The IP is unambiguous and always passes backend validation (names can contain spaces or apostrophes).
+    const target = peer.TailscaleIPs?.[0] ?? peer.HostName;
+    let sent = 0;
+    try {
+      for (const path of paths) {
+        await sendFile(target, path);
+        sent++;
+        const job = this.sending.find((s) => s.id === id);
+        if (job) job.done = sent;
+      }
+      toasts.success(`Sent ${sent === 1 ? fileName(paths[0]) : `${sent} files`} to ${peer.HostName}`);
+    } catch (e) {
+      const error = `${fileName(paths[sent])} was not sent${sent ? ` (${sent} of ${paths.length} arrived)` : ''}. ${errorMessage(e)}`;
+      if (this.sendRequest || document.querySelector('dialog[open]')) toasts.error(error);
+      else this.sendRequest = { peer, paths: paths.slice(sent), error };
+    } finally {
+      this.sending = this.sending.filter((s) => s.id !== id);
+    }
+  }
+
+  /** `ssh …` for a device that accepts Tailscale SSH, else null. */
+  sshCommand(p: TailscalePeer): string | null {
+    return this.insights?.peers[p.ID]?.ssh_command ?? null;
+  }
+
+  /** Opens a terminal with an SSH session to the device. */
+  async openSsh(p: TailscalePeer) {
+    try {
+      await openSsh(p.ID);
+    } catch (e) {
+      toasts.error(errorMessage(e));
+    }
+  }
+
+  /** Shows a device in the inspector. */
+  inspect(id: string) {
+    this.selectedDevice = id;
     this.go('devices');
   }
 
@@ -455,6 +599,7 @@ class TailnetStore {
 
   // ----- ui prefs -----
   go(v: ViewId) {
+    if (v !== this.view) document.getElementById('content')?.scrollTo(0, 0);
     this.view = v;
     save('view', v);
     this.refreshPrefsIfShown();

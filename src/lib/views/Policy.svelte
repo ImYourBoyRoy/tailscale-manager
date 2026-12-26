@@ -1,11 +1,13 @@
 <!-- ./src/lib/views/Policy.svelte -->
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import { Check, ExternalLink, RefreshCw, ShieldCheck, X } from '@lucide/svelte';
   import { admin } from '../state/admin.svelte';
   import { tailnet } from '../state/app.svelte';
   import { toasts } from '../state/toast.svelte';
-  import { adminApplyPending, adminGetPending, adminGetPolicy, adminRejectPending, adminValidatePolicy, errorMessage, openUrl } from '../tauriApi';
+  import { adminApplyPending, adminGetPending, adminGetPolicy, adminRejectPending, adminValidatePolicy, errorMessage } from '../tauriApi';
+  import { latest } from '../latest';
+  import { openLink } from '../links';
   import { relativeTime } from '../format';
   import type { PendingPolicy, PolicyValidationView, PolicyView } from '../types';
   import CopyButton from '../ui/CopyButton.svelte';
@@ -29,55 +31,72 @@
   let validation = $state<(PolicyValidationView & { what: string }) | null>(null);
   let validating = $state(false);
 
+  const beginPolicy = latest();
+  const beginPending = latest();
+
   async function loadPending() {
-    if (!active) return;
+    const key = active;
+    const current = beginPending();
+    if (!key) return;
     try {
-      pending = await adminGetPending(active);
+      const read = await adminGetPending(key);
+      if (current()) pending = read;
     } catch (e) {
-      loadError = errorMessage(e);
+      if (current()) loadError = errorMessage(e);
     }
   }
 
+  let shownKey = '';
   async function load() {
-    if (!active) {
+    const key = active;
+    const current = beginPolicy();
+    if (key !== shownKey) {
+      // Never show one tailnet's policy, or its proposal, under the name of another.
+      shownKey = key;
       policy = null;
       pending = null;
-      return;
+      confirmOpen = false;
+      rejectOpen = false;
     }
-    loading = true;
-    loadError = '';
     validation = null;
+    loadError = '';
+    loading = key !== '';
+    void loadPending();
+    if (!key) return;
     try {
-      policy = await adminGetPolicy(active);
+      const read = await adminGetPolicy(key);
+      if (current()) policy = read;
     } catch (e) {
+      if (!current()) return;
       policy = null;
       loadError = errorMessage(e);
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
-    await loadPending();
   }
 
-  // Reload when the account changes or an agent files a proposal.
+  // Reload when the account changes or an agent files (or withdraws) a proposal. Compared by content: the list is
+  // read again every few seconds, and an equal one is no reason to fetch the policy again.
+  const filed = $derived(admin.pending.join());
   $effect(() => {
     void active;
-    void admin.pending.length;
-    void load();
+    void filed;
+    untrack(() => void load());
   });
 
   // A proposal filed by the headless MCP process arrives as a file, not an event: re-read now and then.
-  let timer: ReturnType<typeof setInterval> | null = null;
   onMount(() => {
-    admin.start();
-    timer = setInterval(() => !document.hidden && void admin.refresh().then(loadPending), 10_000);
+    const timer = setInterval(() => !document.hidden && void admin.refresh().then(loadPending), 10_000);
+    return () => clearInterval(timer);
   });
-  onDestroy(() => timer && clearInterval(timer));
 
   async function validate(text: string, what: string) {
+    const key = active;
     validating = true;
     validation = null;
     try {
-      validation = { ...(await adminValidatePolicy(active, text)), what };
+      const result = await adminValidatePolicy(key, text);
+      if (key === active) validation = { ...result, what };
     } catch (e) {
       toasts.error(errorMessage(e));
     } finally {
@@ -90,15 +109,17 @@
   let applying = $state(false);
   let applyError = $state('');
   let rejectOpen = $state(false);
+  let rejectError = $state('');
 
   async function apply() {
     if (!pending) return;
     applying = true;
     applyError = '';
     try {
-      const res = await adminApplyPending(active, pending.id);
+      const res = await adminApplyPending(pending.account_key, pending.id);
       confirmOpen = false;
       toasts.success(`Policy updated. The previous policy was saved to ${res.backup}`);
+      if (res.warning) toasts.error(res.warning);
       await admin.refresh();
       await load();
     } catch (e) {
@@ -110,14 +131,15 @@
 
   async function reject() {
     if (!pending) return;
+    rejectError = '';
     try {
-      await adminRejectPending(active, pending.id);
+      await adminRejectPending(pending.account_key, pending.id);
       rejectOpen = false;
       toasts.info('Proposed change rejected');
       await admin.refresh();
       await load();
     } catch (e) {
-      toasts.error(errorMessage(e));
+      rejectError = errorMessage(e);
     }
   }
 </script>
@@ -131,7 +153,7 @@
         </select>
       {/if}
       <button class="btn" onclick={load} disabled={loading || !active}><RefreshCw size={14} /> Refresh</button>
-      <button class="btn" onclick={() => openUrl('https://login.tailscale.com/admin/acls')}><ExternalLink size={14} /> Admin console</button>
+      <button class="btn" onclick={() => openLink('https://login.tailscale.com/admin/acls')}><ExternalLink size={14} /> Admin console</button>
     {/snippet}
   </PageHeader>
 
@@ -175,7 +197,7 @@
         <div class="card-foot row">
           <button class="btn" onclick={() => validate(pending!.policy, 'pending')} disabled={validating}><ShieldCheck size={14} /> {validating ? 'Validating…' : 'Validate again'}</button>
           <span class="spacer"></span>
-          <button class="btn danger-outline" onclick={() => (rejectOpen = true)}><X size={14} /> Reject</button>
+          <button class="btn danger-outline" onclick={() => { rejectError = ''; rejectOpen = true; }}><X size={14} /> Reject</button>
           <button class="btn primary" onclick={() => { applyError = ''; confirmOpen = true; }} disabled={pending.stale === true || !canApply} title={canApply ? '' : 'Turn on “Propose policy changes” for this account to apply changes'}><Check size={14} /> Approve and apply</button>
         </div>
       </section>
@@ -217,7 +239,7 @@
 </Dialog>
 
 <!-- Reject -->
-<Dialog open={rejectOpen} title="Reject the proposed change?" description="The proposal is discarded. Nothing was changed in Tailscale." onclose={() => (rejectOpen = false)}>
+<Dialog open={rejectOpen} title="Reject the proposed change?" description="The proposal is discarded. Nothing was changed in Tailscale." error={rejectError} onclose={() => (rejectOpen = false)}>
   <span class="muted">The agent can propose again.</span>
   {#snippet footer()}
     <button class="btn" onclick={() => (rejectOpen = false)}>Cancel</button>

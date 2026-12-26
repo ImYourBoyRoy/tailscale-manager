@@ -20,6 +20,8 @@
   let input: HTMLInputElement | undefined = $state();
   let query = $state('');
   let index = $state(0);
+  /** The highlight moved by keyboard: only then may the list scroll under the pointer. */
+  let byKey = true;
 
   const pageCommands = $derived.by((): Cmd[] => {
     const list: Cmd[] = NAV.map((n, i) => ({ id: `go:${n.id}`, label: `Go to ${n.label}`, hint: shortcut(pageKey(i)), run: () => tailnet.go(n.id) }));
@@ -50,7 +52,7 @@
     return list;
   });
 
-  const deviceSpecs = $derived(deviceCommandSpecs(tailnet.peers));
+  const deviceSpecs = $derived(deviceCommandSpecs(tailnet.peers, (p) => tailnet.sshCommand(p) !== null));
 
   /** The per-device commands reuse the actions the Devices and Exit nodes pages already have. */
   const runDevice = ({ action, peer }: DeviceCommandSpec) => runDeviceAction(action, peer);
@@ -70,7 +72,7 @@
   // Keep the highlighted entry visible while arrowing through a long list.
   $effect(() => {
     const id = shown[index]?.id;
-    if (id) document.getElementById(`cmd-${id}`)?.scrollIntoView({ block: 'nearest' });
+    if (id && byKey) document.getElementById(`cmd-${id}`)?.scrollIntoView({ block: 'nearest' });
   });
 
   $effect(() => {
@@ -80,9 +82,8 @@
     }
   });
 
-  function close() {
-    tailnet.paletteOpen = false;
-  }
+  // Closing the dialog itself (not just removing it) gives the focus back to where it was.
+  const close = () => dialog?.close();
 
   async function choose(c: Cmd | undefined) {
     if (!c) return;
@@ -91,12 +92,17 @@
   }
 
   function onKey(e: KeyboardEvent) {
+    byKey = true;
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       index = Math.min(index + 1, Math.max(0, shown.length - 1));
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       index = Math.max(index - 1, 0);
+    } else if (e.key.toLowerCase() === 'k' && (e.ctrlKey || e.metaKey)) {
+      e.preventDefault();
+      e.stopPropagation(); // the same shortcut closes it again
+      close();
     } else if (e.key === 'Enter') {
       e.preventDefault();
       void choose(shown[index]);
@@ -104,7 +110,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="palette" aria-label="Command palette" onclose={close}>
+<dialog bind:this={dialog} class="palette" aria-label="Command palette" onclose={() => (tailnet.paletteOpen = false)}>
   <input
     bind:this={input}
     bind:value={query}
@@ -122,7 +128,7 @@
   />
   <ul id="palette-list" class="palette-list" role="listbox" aria-label="Commands">
     {#each shown as c, i (c.id)}
-      <li id="cmd-{c.id}" class="palette-item" role="option" aria-selected={i === index} onmousemove={() => (index = i)} onclick={() => choose(c)} onkeydown={() => {}}>
+      <li id="cmd-{c.id}" class="palette-item" role="option" aria-selected={i === index} onmousemove={() => { byKey = false; index = i; }} onclick={() => choose(c)} onkeydown={() => {}}>
         <span>{c.label}</span>
         {#if c.hint}<span class="palette-hint">{c.hint}</span>{/if}
       </li>

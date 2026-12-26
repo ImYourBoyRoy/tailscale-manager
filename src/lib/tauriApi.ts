@@ -7,6 +7,7 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
+import { platform } from './platform';
 import type {
   CertView,
   ClientMetrics,
@@ -40,6 +41,7 @@ import type {
   StatusBundle,
   AccountView,
   DerpRegion,
+  HistoryEntry,
   LogEntry,
   McpInfo,
   McpTool,
@@ -290,11 +292,6 @@ export async function pingPeer(target: string): Promise<PingResult> {
   return (await mock()).mockPing(target);
 }
 
-export async function forgetPeer(target: string): Promise<string> {
-  if (isTauri()) return invoke<string>('forget_peer', { target });
-  return 'forgotten (browser preview)';
-}
-
 export async function checkUpdate(): Promise<UpdateCheckResult> {
   if (isTauri()) return invoke<UpdateCheckResult>('check_update');
   return {
@@ -447,12 +444,55 @@ export async function subscribeDebugLogs(
   return listen<LogEntry>('debug-log-event', (event) => callback(event.payload));
 }
 
-/** Files dropped onto the window (absolute paths), for Taildrop. */
-export async function subscribeFileDrops(
-  callback: (paths: string[]) => void
-): Promise<UnlistenFn | null> {
+export interface FileDrag {
+  type: 'over' | 'drop' | 'leave';
+  /** Pointer position in the window (CSS pixels). */
+  x: number;
+  y: number;
+  /** The files, on a drop. */
+  paths: string[];
+}
+
+/** Files dragged over or dropped on the window. The web view never sees real paths; the desktop shell does. */
+export async function subscribeFileDrag(callback: (drag: FileDrag) => void): Promise<UnlistenFn | null> {
   if (!isTauri()) return null;
-  return listen<{ paths: string[] }>('tauri://drag-drop', (event) => callback(event.payload.paths));
+  type Payload = { paths?: string[]; position?: { x: number; y: number } };
+  // Tauri labels the position "physical", but only Windows reports device pixels; GTK and macOS report CSS pixels.
+  const scale = () => (platform === 'windows' ? window.devicePixelRatio : 1);
+  const on = (event: string, type: FileDrag['type']) =>
+    listen<Payload | null>(event, ({ payload }) =>
+      callback({ type, x: (payload?.position?.x ?? -1) / scale(), y: (payload?.position?.y ?? -1) / scale(), paths: payload?.paths ?? [] })
+    );
+  const stops = await Promise.all([on('tauri://drag-enter', 'over'), on('tauri://drag-over', 'over'), on('tauri://drag-drop', 'drop'), on('tauri://drag-leave', 'leave')]);
+  return () => stops.forEach((stop) => stop());
+}
+
+/** The system's file picker; empty when cancelled. */
+export async function pickFiles(): Promise<string[]> {
+  if (isTauri()) return invoke<string[]>('pick_files');
+  return ['/home/alex/Documents/quarterly-report.pdf', '/home/alex/Pictures/site-photo.jpg'];
+}
+
+/** The system's folder picker; null when cancelled. */
+export async function pickFolder(): Promise<string | null> {
+  if (isTauri()) return invoke<string | null>('pick_folder');
+  return '/home/alex/Documents';
+}
+
+/** Opens the user's terminal with an SSH session to a device that offers Tailscale SSH. */
+export async function openSsh(id: string): Promise<void> {
+  if (isTauri()) await invoke('open_ssh', { id });
+}
+
+/** What happened on the tailnet since the app started, newest first. */
+export async function getHistory(): Promise<HistoryEntry[]> {
+  if (isTauri()) return invoke<HistoryEntry[]>('get_history');
+  return (await mock()).mockHistory();
+}
+
+export async function onHistoryUpdate(cb: (entries: HistoryEntry[]) => void): Promise<UnlistenFn | null> {
+  if (!isTauri()) return null;
+  return listen<HistoryEntry[]>('history-update', (e) => cb(e.payload));
 }
 
 /** `tailscale dns status`, parsed in Rust (raw text when the client's format is not understood). */

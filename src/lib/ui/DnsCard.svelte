@@ -1,7 +1,9 @@
 <!-- ./src/lib/ui/DnsCard.svelte -->
 <!-- DNS status (tailscale dns status, parsed in dns.rs) and a small query tester (tailscale dns query). -->
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { tailnet } from '../state/app.svelte';
+  import { latest } from '../latest';
+  import { untrack } from 'svelte';
   import { RefreshCw, Search } from '@lucide/svelte';
   import { dnsQuery, errorMessage, fetchDnsStatus } from '../tauriApi';
   import type { DnsQueryResult, DnsStatus } from '../types';
@@ -21,15 +23,18 @@
   let queryError = $state('');
   let result = $state<DnsQueryResult | null>(null);
 
+  const begin = latest();
   async function load() {
+    const current = begin();
     loading = true;
     error = '';
     try {
-      status = await fetchDnsStatus();
+      const read = await fetchDnsStatus();
+      if (current()) status = read;
     } catch (e) {
-      error = errorMessage(e);
+      if (current()) error = errorMessage(e);
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 
@@ -46,7 +51,11 @@
     }
   }
 
-  onMount(load);
+  // Read again when another account is connected, or Tailscale connects or disconnects.
+  $effect(() => {
+    void tailnet.connection;
+    untrack(() => void load());
+  });
 </script>
 
 <section class="card" aria-label="DNS">
