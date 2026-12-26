@@ -108,7 +108,8 @@ impl ActivityLog {
     /// Keeps other writers (threads and processes) out until dropped. `None` when that did not work in time.
     fn lock(path: &Path) -> Option<std::fs::File> {
         let mut opts = std::fs::OpenOptions::new();
-        opts.create(true).append(true);
+        // Not `append`: Windows refuses to lock a file that was opened only for appending.
+        opts.create(true).truncate(false).read(true).write(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
