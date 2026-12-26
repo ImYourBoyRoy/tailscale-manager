@@ -34,17 +34,20 @@ mod favorites;
 #[cfg(test)]
 mod fake_http;
 mod insights;
+mod live;
 mod localapi;
 mod mcp_guide;
 mod mcp_server;
 mod metrics;
 mod monitor;
 mod operator;
+mod pending_watch;
 mod serve;
 mod settings;
 mod taildrop;
 mod tailscale;
 mod tailscale_update;
+mod terminal;
 mod tray;
 mod tray_menu;
 mod tsadmin;
@@ -99,6 +102,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_notification::init())
+        // File and folder choosers. Used from Rust only (commands.rs): the window gets no dialog permissions.
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
@@ -119,6 +124,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             commands::get_status_bundle,
             commands::refresh_status,
+            commands::get_history,
             commands::get_prefs,
             commands::get_netcheck,
             commands::get_derp_regions,
@@ -138,7 +144,9 @@ pub fn run() {
             commands::receive_files,
             commands::get_waiting_files,
             commands::ping_peer,
-            commands::forget_peer,
+            commands::open_ssh,
+            commands::pick_files,
+            commands::pick_folder,
             commands::get_favorites,
             commands::set_favorite,
             commands::generate_auth_url,
@@ -242,13 +250,12 @@ pub fn run() {
             let api_state = handle.state::<commands::ApiState>();
             let admin_hub = match (api_state.api.clone(), handle.path().app_data_dir()) {
                 (Ok(api), Ok(dir)) => {
+                    handle.state::<monitor::Monitor>().watch_pending(dir.clone());
                     let accounts = handle.state::<accounts::AccountStore>().inner().clone();
                     let hub = std::sync::Arc::new(admin::AdminHub::new(api, api_state.creds.clone(), accounts, dir, state.logger.clone()));
                     let (app, logger) = (handle.clone(), state.logger.clone());
-                    hub.set_notifier(std::sync::Arc::new(move |title: &str, body: &str| {
-                        monitor::deliver(&app, &logger, &events::Notice { title: title.to_string(), body: body.to_string() });
-                        let _ = tauri::Emitter::emit(&app, "admin-pending", ());
-                    }));
+                    // A proposal filed here is announced the same way as one from another process, so never twice.
+                    hub.set_notifier(std::sync::Arc::new(move |_: &str, _: &str| app.state::<monitor::Monitor>().check_pending(&app, &logger)));
                     mcp_state = mcp_state.with_admin(admin::AgentAdmin::new(hub.clone()));
                     Some(hub)
                 }

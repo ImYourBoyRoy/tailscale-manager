@@ -120,6 +120,9 @@ pub struct PendingView {
 pub struct ApplyResult {
     pub backup: String,
     pub new_etag: Option<String>,
+    /// The policy was applied, but something after that went wrong (shown to the person; not a failure).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 fn account_name(key: &str) -> &str {
@@ -452,9 +455,13 @@ impl AdminHub {
                 return Err(e.to_string());
             }
         };
-        self.files.clear_pending(key, Some(id))?;
         self.log(LogLevel::Info, &format!("Policy change applied for {} (backup of the previous policy saved)", account_name(key)));
-        Ok(ApplyResult { backup: backup.to_string_lossy().into_owned(), new_etag })
+        // The policy is live from here on: failing to tidy up must not read as "not applied".
+        let warning = self.files.clear_pending(key, Some(id)).err().map(|e| {
+            self.log(LogLevel::Warn, &format!("The applied policy change for {} could not be removed from the pending list: {e}", account_name(key)));
+            "The policy was applied, but the change is still listed as pending. Reject it to clear the list.".to_string()
+        });
+        Ok(ApplyResult { backup: backup.to_string_lossy().into_owned(), new_etag, warning })
     }
 
     // ---- device management and auth keys (app window only) -----------------------------------
@@ -855,9 +862,27 @@ mod tests {
         assert_eq!(write.headers.get("if-match").map(String::as_str), Some("\"v1\""));
         assert_eq!(write.body, POLICY1);
         assert_eq!(out.new_etag.as_deref(), Some("\"v2\""));
+        assert_eq!(out.warning, None);
         assert!(r.hub.pending(ACCOUNT).await.unwrap().is_none());
         // Applying the same proposal again is refused: it is gone.
         assert!(r.hub.apply_pending(ACCOUNT, &filed.id).await.unwrap_err().contains("no longer exists"));
+    }
+
+    #[tokio::test]
+    async fn an_applied_policy_is_reported_as_applied_even_when_the_pending_file_cannot_be_updated() {
+        let r = rig("applied-untidy").await;
+        r.enable(ACCOUNT, (true, false, true, false));
+        let filed = r.agent.propose_policy(None, POLICY1, "").await.unwrap();
+        // A folder where the temporary file goes makes the next save of the pending list fail.
+        let block = r.hub.files.pending_path().with_extension("json.tmp");
+        std::fs::create_dir(&block).unwrap();
+        let out = r.hub.apply_pending(ACCOUNT, &filed.id).await.unwrap();
+        assert_eq!(r.state.lock().policy, POLICY1);
+        assert_eq!(std::fs::read_to_string(&out.backup).unwrap(), POLICY0);
+        assert!(out.warning.unwrap().contains("was applied"));
+        // It can still be cleared once saving works again.
+        std::fs::remove_dir(&block).unwrap();
+        r.hub.reject_pending(ACCOUNT, &filed.id).unwrap();
     }
 
     #[tokio::test]

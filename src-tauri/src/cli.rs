@@ -271,7 +271,7 @@ fn traffic_text(m: &Metrics) -> String {
 
 /// Tailscale words an unknown name as a failed DNS lookup; say what it means.
 fn ping_error(target: &str, e: String) -> String {
-    if e.contains("error looking up IP") || e.contains("no such host") { format!("No device called '{target}' was found. 'tailscale-manager devices' lists them.") } else { e }
+    if crate::tailscale::is_unknown_device(&e) { format!("No device called '{target}' was found. 'tailscale-manager devices' lists them.") } else { e }
 }
 
 fn doctor_text(d: &Diagnostics) -> String {

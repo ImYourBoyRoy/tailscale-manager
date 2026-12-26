@@ -611,20 +611,45 @@ pub fn account_slug(account_key: &str) -> String {
     s.chars().take(80).collect()
 }
 
-/// `<slug>-<UTC timestamp>.hujson`. Policy files are HuJSON (JSON with comments), so the extension
-/// says so; any JSON-with-comments aware editor opens them.
-pub fn backup_file_name(account_key: &str, at: chrono::DateTime<chrono::Utc>) -> String {
-    format!("{}-{}.hujson", account_slug(account_key), at.format("%Y%m%dT%H%M%S%3fZ"))
+/// Tells apart accounts whose slugs are the same (`a+b` and `a_b`, or very long names). FNV-1a: stable across
+/// versions, and nothing here needs to resist an attacker.
+fn account_tag(account_key: &str) -> String {
+    let hash = account_key.to_lowercase().bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    format!("{hash:016x}")
 }
 
-/// Which backup files of one account to delete so that at most `keep` remain (oldest first; names
-/// sort by time because the timestamp is fixed width).
-pub fn backups_to_prune(account_key: &str, names: &[String], keep: usize) -> Vec<String> {
-    let prefix = format!("{}-", account_slug(account_key));
-    let mut mine: Vec<&String> = names.iter().filter(|n| n.starts_with(&prefix) && n.ends_with(".hujson")).collect();
-    mine.sort();
-    let excess = mine.len().saturating_sub(keep);
-    mine.into_iter().take(excess).cloned().collect()
+/// `<slug>-<account tag>-<UTC timestamp>.hujson`. Policy files are HuJSON (JSON with comments), so the extension
+/// says so; any JSON-with-comments aware editor opens them.
+pub fn backup_file_name(account_key: &str, at: chrono::DateTime<chrono::Utc>) -> String {
+    format!("{}-{}-{}.hujson", account_slug(account_key), account_tag(account_key), at.format("%Y%m%dT%H%M%S%3fZ"))
+}
+
+/// Splits a backup's file name into its account part and its timestamp (`20261208T101112345Z`, exactly).
+fn split_backup_name(name: &str) -> Option<(&str, &str)> {
+    let (account, stamp) = name.strip_suffix(".hujson")?.rsplit_once('-')?;
+    let exact = stamp.len() == 19 && stamp.bytes().enumerate().all(|(i, b)| match i {
+        8 => b == b'T',
+        18 => b == b'Z',
+        _ => b.is_ascii_digit(),
+    });
+    exact.then_some((account, stamp))
+}
+
+/// Which backup files of one account to delete so that at most `keep` remain, oldest first. `written` is the backup
+/// just made: it always stays, even when the clock was set back. Names from before the account tag existed count too.
+pub fn backups_to_prune(account_key: &str, names: &[String], keep: usize, written: &str) -> Vec<String> {
+    let old_style = account_slug(account_key);
+    let new_style = format!("{old_style}-{}", account_tag(account_key));
+    let mut others: Vec<(&str, &String)> = names
+        .iter()
+        .filter(|n| *n != written)
+        .filter_map(|n| split_backup_name(n).map(|(account, stamp)| (account, stamp, n)))
+        .filter(|(account, _, _)| *account == old_style || *account == new_style)
+        .map(|(_, stamp, n)| (stamp, n))
+        .collect();
+    others.sort();
+    let excess = others.len().saturating_sub(keep.saturating_sub(1));
+    others.into_iter().take(excess).map(|(_, n)| n.clone()).collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -940,15 +965,38 @@ mod tests {
     fn backup_names_are_safe_sortable_and_pruned_per_account() {
         let at = chrono::DateTime::parse_from_rfc3339("2026-12-08T10:11:12.345Z").unwrap().with_timezone(&chrono::Utc);
         let n = backup_file_name("Acme.org|Bob@Acme.org", at);
-        assert_eq!(n, "acme.org_bob@acme.org-20261208T101112345Z.hujson");
+        assert!(n.starts_with("acme.org_bob@acme.org-") && n.ends_with("-20261208T101112345Z.hujson"), "{n}");
+        assert_eq!(split_backup_name(&n).unwrap().1, "20261208T101112345Z");
         assert!(!n.contains('/') && !n.contains('\\') && !n.contains('|'));
         assert_eq!(account_slug("../../etc|x"), ".._.._etc_x");
         let mut names: Vec<String> = (1..=5).map(|i| format!("acme.org_bob@acme.org-2026120{i}T000000000Z.hujson")).collect();
         names.push("other-20261201T000000000Z.hujson".into());
         names.push("acme.org_bob@acme.org-notes.txt".into());
-        let prune = backups_to_prune("acme.org|bob@acme.org", &names, 3);
-        assert_eq!(prune, vec![names[0].clone(), names[1].clone()]);
-        assert!(backups_to_prune("acme.org|bob@acme.org", &names, 10).is_empty());
+        // Files named before the account tag existed are pruned along with the new one.
+        names.push(n.clone());
+        let prune = backups_to_prune("acme.org|bob@acme.org", &names, 3, &n);
+        assert_eq!(prune, names[..3].to_vec());
+        assert!(backups_to_prune("acme.org|bob@acme.org", &names, 10, &n).is_empty());
+    }
+
+    #[test]
+    fn pruning_backups_spares_similar_accounts_and_the_new_file() {
+        let at = |day: u32| chrono::DateTime::parse_from_rfc3339(&format!("2026-12-{day:02}T00:00:00Z")).unwrap().with_timezone(&chrono::Utc);
+        // One name is the start of the other; the last two share a slug.
+        for (mine, other) in [("a|ann@acme.co", "a|ann@acme.co-op.com"), ("a|ann+x@acme.co", "a|ann_x@acme.co")] {
+            let mut names: Vec<String> = (1..=5).map(|d| backup_file_name(other, at(d))).collect();
+            let written = backup_file_name(mine, at(9));
+            names.push(written.clone());
+            assert!(backups_to_prune(mine, &names, 3, &written).is_empty(), "{mine} / {other}");
+        }
+        // The clock was set back: the new file has the oldest time and still stays.
+        let mut names: Vec<String> = (2..=5).map(|d| backup_file_name("a|b", at(d))).collect();
+        let written = backup_file_name("a|b", at(1));
+        names.push(written.clone());
+        assert_eq!(backups_to_prune("a|b", &names, 3, &written), names[..2].to_vec());
+        for bad in ["x-20261201T00000000Z.hujson", "x-20261201 000000000Z.hujson", "x-smith.hujson", "x.hujson"] {
+            assert!(split_backup_name(bad).is_none(), "{bad}");
+        }
     }
 
     #[test]

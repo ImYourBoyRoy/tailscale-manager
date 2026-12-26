@@ -28,12 +28,13 @@ Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | File | Role |
 | --- | --- |
 | `main.rs` | Binary entry point. Hands the arguments to `cli.rs`; starts the app when there is no command. |
-| `lib.rs` | Wiring only: registers plugins (single-instance first, window-state, opener, notification, autostart), managed state (`AppState`, `Monitor`, `ApiState`, stores), the IPC handler and "close to tray"; starts the MCP server, the tray and the monitor. |
+| `lib.rs` | Wiring only: registers plugins (single-instance first, window-state, opener, notification, dialog, autostart), managed state (`AppState`, `Monitor`, `ApiState`, stores), the IPC handler and "close to tray"; starts the MCP server, the tray and the monitor. |
 | `commands.rs` | Every `#[tauri::command]`, kept thin, plus shared operations used by both the UI and the tray (toggle connection, stop exit node, switch account) and `ApiState` (Tailscale API client plus credential store). |
 | `tailscale.rs` | `TailscaleCli`: binary discovery per OS, `run_cmd` and `run_cmd_elevated` (pkexec / osascript / UAC), input validation (`validate_target`, `validate_charset`, `is_elevation_safe`), argument redaction, JSON models (`TailscaleStatus`, `TailscalePeer`, `TailscalePrefs`, ...), ping parsing, browser sign-in handling. The only path that changes Tailscale state. |
 | `localapi.rs` | Read-only client for the daemon's LocalAPI over a Unix socket (`status`, `prefs`, `profiles`, and the IPN bus `watch-ipn-bus`). Socket candidates are the Linux paths (`TS_SOCKET`, `/var/run/tailscale/tailscaled.sock`, `/run/tailscale/tailscaled.sock`); on non-Unix targets it returns an error and callers use the CLI. Never mutates daemon state. |
 | `monitor.rs` | The single status poller shared by window, tray and notifications. Reads status through LocalAPI when it works (60 s cool-down after a failure) and the CLI otherwise; adaptive cadence (about 4 s with the window visible, 30 s hidden); the IPN bus wakes it immediately on daemon changes; derives insights, saves account snapshots, delivers notifications, updates the tray and emits `status-update` / `status-error`. |
-| `insights.rs` | Pure functions that turn a raw status into a UI-ready `StatusBundle`: per-peer connection path (direct, relay, idle, offline), key-expiry state, tailnet counts, warnings. |
+| `insights.rs` | Pure functions that turn a raw status into a UI-ready `StatusBundle`: per-peer connection path (direct, relay, idle, offline), key-expiry state, tailnet counts, warnings. The bundle also carries `live` (traffic now), filled in by the monitor. |
+| `live.rs` | Pure: what changes between two status reads. Traffic rates (total and per device, bytes per second; no spikes after sleep, a service restart or an account switch) and a short history of events (devices, paths, exit node, connection, account). In memory only, never written to disk. |
 | `events.rs` | Pure decision of which desktop notifications a status change deserves (key-expiry thresholds, connection changes, exit node offline, optional device online/offline). At most 3 per change. |
 | `settings.rs` | App preferences owned by Rust (launch at login, start in tray, close to tray, notification toggles), persisted to `settings.json`. |
 | `taildrop.rs` | Taildrop inbox awareness: pure parser of the `files/` listing (`null`, CLI `# doing request` prefix), pure arrival rule (`ArrivalWatch`: notify once per new file name, batch arrivals closer than 30 s, silent when the inbox shrinks or the preference is off) and the throttled reader owned by the monitor (LocalAPI socket every 4 s at most, CLI `debug localapi` every 30 s, 5 min back-off after a failure). Publishes the `files-waiting` event and feeds the tray. Never runs `file get`. |
@@ -49,6 +50,8 @@ Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | `credentials.rs` | `CredentialStore` over the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service through a pure-Rust client). Blocking calls; callers use `spawn_blocking`. |
 | `diagnostics.rs` | Setup check: CLI present and recent enough (1.60.0 recommended), daemon reachable, permission to control it, sign-in state, operator, MCP port, keychain availability. |
 | `operator.rs` | The Linux "operator" permission (control Tailscale without a password each time). Pure rules only: `OperatorStatus` (supported, OS user, whether a grant is needed, what the Permissions card shows). The commands that read the daemon and run the elevated grant live in `commands.rs` and `tailscale.rs`. |
+| `pending_watch.rs` | Notices policy proposals in the shared app data folder, whichever process filed them, with every status read (file time and size first, content only when those changed). Each new proposal is announced once; those waiting since before the start are not. |
+| `terminal.rs` | Opens a terminal window with `ssh <host>` for a device that offers Tailscale SSH. The web view sends a device ID only; the host comes from `insights::ssh_command` and is checked again. |
 | `window_buttons.rs` | Linux AppImage only: reads the desktop's real titlebar button layout with the host's `gsettings` and hands it to GTK, because the bundled GTK copy defaults to a Close button only. Does nothing outside an AppImage. |
 | `control_server.rs` | Pure rules for custom control servers (Headscale and similar): strict validation and normalisation of a `--login-server` address (https, or http for loopback only; no path, credentials, whitespace; length cap), whether a server is Tailscale's own service, the `ControlServer` shown per account, the admin-console links (none for a custom server), why the Tailscale-API live view does not apply, and which printed sign-in link may be opened automatically. `accounts.rs` stores the control URL learned from `ControlURL` of the connected account. |
 | `metrics.rs` | `tailscale metrics print`: a tolerant Prometheus text parser that adds up bytes per path (direct or relayed) and dropped packets, and marks the harmless ones. Read-only. |
@@ -61,7 +64,7 @@ Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | `mcp_server.rs` | Embedded axum HTTP server on `127.0.0.1:46382`, auth guard (bearer token, `Origin` and `Host` checks), JSON-RPC dispatch (`dispatch_with`; `run_tool` applies the agent controls and notes the call in the activity record), tool definitions, token creation, `write_private_file`, and the stdio transport. |
 | `mcp_guide.rs` | What the server tells agents: the `initialize` instructions, the `tailscale://guide` resource (the embedded `skills/tailscale-manager-agent/SKILL.md`, one text for all three uses), the live read-only resources (`status`, `prefs`, `routes`, `serve`, `dns`, each backed by a read-only tool), the five prompts with validated arguments, and skill installation for Claude Code (`~/.claude/skills`) and the shared `~/.agents/skills` folder. A test fails if the guide names a tool that does not exist. |
 | `agent_controls.rs` | What the person allows agents to do: `AgentControls` (read-only mode, switched-off tools), the pure `check` and `visible` rules, and `ControlStore` over `agent-controls.json` in the app data folder (owner-only, atomic, re-read when the file changes so the window and a headless `--mcp-stdio` process agree). The window's store *guards* its copy: it compares the file on every request, restores its own copy if the file was edited, deleted or corrupted, and the next `controls_now()` records an `altered` activity entry; a following store (the stdio process) only reads. Rust enforces it on every request; the page only edits it. |
-| `agent_activity.rs` | A short record of what agents did: tool, time, write or read, outcome (done, failed, refused by the controls, or `altered` when the controls file was changed outside the app) and argument names only, never values or results. `agent-activity.jsonl` in the app data folder (owner-only), trimmed to 300 entries. Calls from the in-app tester are not recorded. |
+| `agent_activity.rs` | A short record of what agents did: tool, time, write or read, outcome (done, failed, refused by the controls, or `altered` when the controls file was changed outside the app) a fixed failure category and argument names only, never values or results. `agent-activity.jsonl` in the app data folder (owner-only, writes guarded by the empty `agent-activity.lock`), trimmed to the last 300 entries above 256 KiB. Calls from the in-app tester are not recorded. |
 | `serve.rs` | Tailscale Serve and Funnel. Pure functions: parse `serve status --json` into entries (HTTPS/HTTP proxies and path mounts, TCP and TLS-terminated TCP, file/text/redirect handlers, Funnel per host:port, foreground sessions, Services), strict validation (loopback targets only, ports, mount paths), argument builders, conflict planning, Funnel planning (exact public URL required), CLI version gate (1.60.0), and translation of CLI errors. Thin async wrappers run the CLI under a write lock, re-read, and verify. `Actor::Agent` (MCP) is a strict subset of `Actor::User` (app): no Funnel, no reset, no overwrite, no public entries. |
 | `tailscale_update.rs` | Updates of the Tailscale client. Finds who owns the installed client (`Manager`: APT, DNF, Zypper, pacman, Homebrew formula or cask, winget, or unknown), asks that owner for the newest version and falls back to `tailscale version --upstream`. Upgrades only where one package can be upgraded safely without a terminal; otherwise returns the step to take (`advice`). Only a strictly newer version counts as an update. Queries time out after 30 s. |
 | `app_update.rs` | Updates of this app. Classifies the install (AppImage, macOS app, Windows installer, Linux package, disk image, development, other) to decide whether it can replace itself; checks the signed release manifest through `tauri-plugin-updater` (about twice a day, or on demand); downloads with progress and signature verification; installs and restarts; remembers skipped and announced versions (`app-update.json`) and a "just updated" marker so the window reopens after a restart; sends one notification per version and feeds the tray entry. Publishes one `AppUpdateState` through the `app-update` event; the UI never infers anything. Tested end to end against a local release server (tampered package, downgrade attempt, unreachable server). |
@@ -74,15 +77,17 @@ Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 | Path | Role |
 | --- | --- |
-| `main.ts`, `App.svelte` | Mounts the app; shell with navigation, theme switch, global shortcuts, debug console toggle. |
+| `main.ts`, `App.svelte` | Mounts the app; shell with the connection card, grouped navigation, status bar, file drops, global shortcuts and the debug console toggle. |
 | `lib/nav.ts` | The page list shared by the sidebar, `Ctrl/Cmd 1-9` and `0` shortcuts and the command palette. |
-| `lib/views/` | One file per page: `Overview`, `Devices`, `ExitNodes`, `Settings`, `Network`, `Accounts`, `Updates`, `Agents`, `Sharing`. |
-| `lib/ui/` | Reusable pieces: `Dialog` (native `<dialog>`), `Menu`, `Toggle`, `Toasts`, `CopyButton`, `PageHeader`, `DebugConsole`, `AccountSwitcher`, `BrandMark`, `CommandPalette` (`Ctrl/Cmd K`), `SetupCheck`, `AppSettingsCard` ("This app"). |
+| `lib/views/` | One file per page: `Overview`, `Devices`, `ExitNodes`, `Settings`, `Network`, `Accounts`, `Updates`, `Agents`, `Sharing`, `Policy`. |
+| `lib/ui/` | Reusable pieces: `Dialog` (native `<dialog>`), `Menu`, `Toggle`, `Toasts`, `CopyButton`, `PageHeader`, `DebugConsole`, `AccountSwitcher`, `BrandMark`, `CommandPalette` (`Ctrl/Cmd K`), `SetupCheck`, `AppSettingsCard` ("This app"), `TailnetMap`, `DeviceInspector` (details beside the list), `SendDialog`, `LinePlot` and `TrafficReadings` (charts), `DeviceGlyph`. |
 | `lib/state/` | Svelte 5 rune state: `app.svelte.ts` (status, theme, navigation, debug panel) and `toast.svelte.ts`. Status arrives from the `status-update` event; a 15 s watchdog refresh covers a stalled monitor, and accounts are re-read about every 30 s. |
 | `lib/tauriApi.ts` | The only place that calls `invoke()` and `listen()`. Serves `mock.ts` data when not running inside Tauri. |
 | `lib/types.ts` | TypeScript mirrors of the serialised Rust structs. |
 | `lib/mock.ts` | Fictional tailnet for `npm run dev`. |
 | `lib/platform.ts`, `lib/agentSnippets.ts` | The operating system the window runs on (⌘ or Ctrl labels) and the agent commands written for its shell (POSIX or PowerShell). Tested with vitest. |
+| `lib/mapLayout.ts`, `lib/deviceKind.ts`, `lib/deviceRows.ts`, `lib/plot.ts` | Pure and tested: where devices sit on the map, which kind a device is, the rows of the device list and its CSV, chart scales and paths. |
+| `lib/latest.ts`, `lib/links.ts` | Drops the answer of a request that a newer one replaced; opens links and reports a failure. |
 | `lib/drafts.ts` | `followLive`: a text field that follows the live setting until the person edits it. |
 | `lib/format.ts`, `lib/collections.ts` | Pure presentation helpers (bytes, durations, sorting). Tested with vitest (`npm test`, `src/**/*.test.ts`). |
 | `styles/` | `tokens.css` (design tokens, light and dark), `base.css`, `layout.css`, `components.css`, `utilities.css`, imported through `index.css`. `scripts/check-tokens.mjs` verifies the light and dark token sets stay consistent and runs as part of `npm run check`. |
@@ -149,8 +154,7 @@ snapshot with `source = "api"`, which the Devices and Accounts pages label "via 
 
 ## IPC commands
 
-Generated from the `#[tauri::command]` functions in `src-tauri/src/commands.rs` (45 commands, all
-Generated from the `#[tauri::command]` functions in `src-tauri/src/commands.rs` (59 commands, all
+Generated from the `#[tauri::command]` functions in `src-tauri/src/commands.rs` (96 commands, all
 registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes arguments in camelCase
 (`filePath`); Tauri maps them to the snake_case parameters below. Fallible commands return
 `Result<T, String>`; the error string is shown to the user.
@@ -161,6 +165,7 @@ registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes argum
 | `get_favorites` / `set_favorite` | none / `id`, `favorite` | `Vec<String>` | Starred device IDs; stars or unstars one. |
 | `get_status_bundle` | none | `StatusBundle` | Latest status from the shared monitor (one fetch if nothing is cached yet). |
 | `refresh_status` | none | `StatusBundle` | Forces a fresh read now (LocalAPI, else `tailscale status --json`) through the monitor, so notifications, snapshots and the tray stay in step. |
+| `get_history` | none | `Vec<HistoryEntry>` | What happened on the tailnet since the app started, newest first (`id`, `at`, `kind`, `tone`, `text`, `peer`). |
 | `get_prefs` | none | `TailscalePrefs` | Live preferences: LocalAPI `prefs` where it works, else `tailscale debug prefs`. |
 | `get_netcheck` | none | `NetcheckResult` | `tailscale netcheck --format=json`. |
 | `get_derp_regions` | none | `Vec<DerpRegion>` | `tailscale debug derp-map` (region names). |
@@ -177,9 +182,11 @@ registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes argum
 | `get_serve_status` | none | `String` | `tailscale serve status --json`. |
 | `get_funnel_status` | none | `String` | `tailscale funnel status --json`. |
 | `send_file` | `target`, `file_path` | `String` | Taildrop: `tailscale file cp <file> <target>:`. |
+| `pick_files` | none | `Vec<String>` | System file chooser (several files); empty when cancelled. |
+| `pick_folder` | none | `Option<String>` | System folder chooser; `null` when cancelled. |
+| `open_ssh` | `id` | `()` | Opens a terminal with `ssh <host>` for the device with this ID, if it offers Tailscale SSH. |
 | `receive_files` | none | `Vec<String>` | `tailscale file get --conflict=rename <Downloads>`; returns the new file names. |
 | `ping_peer` | `target` | `PingResult` | `tailscale ping --c=3 --until-direct=false --timeout=5s <target>`. |
-| `forget_peer` | `target` | `String` | `tailscale forget <target>`. |
 | `generate_auth_url` | none | `String` (URL) | Browser sign-in for a signed-out device (`tailscale up`); keeps the pending process so it can be cancelled. |
 | `add_account` | `login_server?` | `String` (URL) | `tailscale login [--login-server=<url>]` for an additional account, keeping the current one signed in. The optional control-server address is validated in Rust first (`control_server.rs`). |
 | `cancel_login` | none | `()` | Drops the pending sign-in process. |
@@ -262,7 +269,7 @@ grep -A2 '#\[tauri::command\]' src-tauri/src/commands.rs | grep -E 'fn [a-z_]+'
 ### MCP interface (not IPC)
 
 - HTTP: `POST /mcp` (JSON-RPC 2.0, protocol `2025-11-25`, `2025-06-18` or `2024-11-05`, negotiated in `initialize`), `GET /mcp`, `GET /api/status` and
-  `GET /api/peers` require the bearer token. `GET /` is an unauthenticated liveness probe.
+  `GET /api/peers` require the bearer token. Both follow the agent controls and are recorded like `get_status` and `list_peers`. `GET /` is an unauthenticated liveness probe.
 - stdio: `tailscale-manager --mcp-stdio` serves the same JSON-RPC methods over stdin/stdout, one
   message per line, with no window and no token (the parent process owns the pipes). CI starts the built
   program this way on all three systems (`scripts/mcp-stdio-smoke.mjs`).
@@ -280,6 +287,7 @@ grep -A2 '#\[tauri::command\]' src-tauri/src/commands.rs | grep -E 'fn [a-z_]+'
 | Event | Direction | Payload | Use |
 | --- | --- | --- | --- |
 | `status-update` | Rust to web view | `StatusBundle` | Emitted by the monitor after each successful poll; the UI applies it instead of polling. |
+| `history-update` | Rust to web view | `Vec<HistoryEntry>` | The whole history, newest first, whenever something was added. |
 | `files-waiting` | Rust to web view | `Vec<WaitingFile>` | Emitted when the Taildrop inbox listing changes (badge on Receive files, nav dot, palette entry). |
 | `status-error` | Rust to web view | error string | Emitted when a poll fails. |
 | `app-update` | Rust to web view | `AppUpdateState` | Every change of this app's update state (checking, available, download progress, ready, failed). |
@@ -303,7 +311,7 @@ identifier `com.imyourboyroy.tailscale-manager` (on Linux, `~/.config/...` and `
 | `<config dir>/app-update.json` | The version the user skipped and the version already announced by notification | Owner-only, atomic write. No secrets. |
 | `<config dir>/update-marker.json` | Written just before an update installs (from and to versions), read and deleted on the next start | Short-lived; a failed install leaves nothing behind. |
 | `<data dir>/policy-pending.json` | At most one pending policy proposal per account (text, diff base ETag, note, id). Written by the MCP process, read by the window. | Owner-only, atomic write. Contains policy text, no secrets. |
-| `<data dir>/policy-backups/<account>-<UTC time>.hujson` | The policy as it was just before each apply | Directory `0700`, files `0600`, read back after writing, last 20 per account kept. Written before the policy is sent; a failed backup aborts the apply. |
+| `<data dir>/policy-backups/<account>-<hash>-<UTC time>.hujson` | The policy as it was just before each apply | Directory `0700`, files `0600`, read back after writing, last 20 per account kept. Written before the policy is sent; a failed backup aborts the apply. |
 | `<data dir>/accounts.json` | Account labels, an `api_enabled` flag per account, and per-account device snapshots (local or via API) | Owner-only; written to a temporary file and renamed so a crash cannot leave a half-written store. Device names and addresses of your own tailnets only; no keys, tokens or passwords. |
 | OS keychain item `admin-access\|<account key>` | The optional write-capable admin credential per account (distinct from the live-view one) | Managed by the OS keychain, never a file; never logged, serialized or returned over IPC or MCP. Capability flags (not secrets) are in `accounts.json`. |
 | OS keychain item | The optional API credential per account (service `com.imyourboyroy.tailscale-manager`, user = the account key) | Managed by the OS keychain, never a file. Created only when you enable the live view; removed when you turn it off. |

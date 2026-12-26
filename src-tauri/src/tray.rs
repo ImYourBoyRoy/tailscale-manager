@@ -8,6 +8,7 @@
 use crate::accounts::AccountView;
 use crate::app_update::AppUpdates;
 use crate::insights::{Severity, StatusBundle};
+use crate::monitor::Monitor;
 use crate::tray_menu::{self, ExitMenu};
 use parking_lot::Mutex;
 use tauri::image::Image;
@@ -47,21 +48,21 @@ pub struct TrayState {
     extras: Mutex<TrayExtras>,
 }
 
-/// Records how many Taildrop files are waiting; the next `update` shows it.
+/// Records how many Taildrop files are waiting; the next `refresh` shows it.
 pub fn set_files_waiting(app: &AppHandle, count: usize) {
     if let Some(state) = app.try_state::<TrayState>() {
         state.extras.lock().files_waiting = count;
     }
 }
 
-/// Records Tailscale's suggested exit node (None when it has none); the next `update` shows it.
+/// Records Tailscale's suggested exit node (None when it has none); the next `refresh` shows it.
 pub fn set_suggested_exit(app: &AppHandle, name: Option<String>) {
     if let Some(state) = app.try_state::<TrayState>() {
         state.extras.lock().suggested_exit = name;
     }
 }
 
-/// Makes the next `update` rebuild the menu. Native check items flip themselves when clicked, so after an
+/// Makes the next `refresh` rebuild the menu. Native check items flip themselves when clicked, so after an
 /// exit-node click the menu must be rebuilt even if the status turns out unchanged.
 fn invalidate(app: &AppHandle) {
     if let Some(state) = app.try_state::<TrayState>() {
@@ -125,8 +126,18 @@ fn update_label(app: &AppHandle) -> Option<String> {
     Some(if ready { format!("Restart to update to {version}") } else { format!("Update available: {version}") })
 }
 
+/// The connect/disconnect entry and whether it can be chosen. `None` when Tailscale cannot be reached: neither works.
+fn toggle_entry(b: Option<&StatusBundle>) -> Option<(&'static str, bool)> {
+    let state = b?.status.backend_state.as_str();
+    Some((if state == "Running" { "Disconnect" } else { "Connect" }, !matches!(state, "NeedsLogin" | "NoState")))
+}
+
+const UNAVAILABLE: &str = "Tailscale is unavailable";
+
 /// Everything the menu shows, as one string: when it is unchanged the menu is not rebuilt.
-fn signature(b: &StatusBundle, accounts: &[AccountView], update: Option<&str>, extras: &TrayExtras) -> String {
+/// No bundle means Tailscale cannot be reached.
+fn signature(b: Option<&StatusBundle>, accounts: &[AccountView], update: Option<&str>, extras: &TrayExtras) -> String {
+    let Some(b) = b else { return format!("{UNAVAILABLE}|{}", update.unwrap_or_default()) };
     let accts: Vec<String> = accounts.iter().map(|a| format!("{}:{}:{}", a.id, a.selected, account_label(a))).collect();
     format!(
         "{}|{}|{:?}|{}|{}|{}|{:?}|{}",
@@ -154,11 +165,24 @@ fn exit_submenu(app: &AppHandle, m: &ExitMenu) -> tauri::Result<Submenu<Wry>> {
     Ok(sub)
 }
 
+/// The menu while Tailscale cannot be reached: nothing in it claims a connection or offers what cannot work.
+fn build_unavailable_menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::new(app)?;
+    menu.append(&MenuItem::with_id(app, "status", UNAVAILABLE, false, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "open", "Open Tailscale Manager", true, None::<&str>)?)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    if let Some(label) = update_label(app) {
+        menu.append(&MenuItem::with_id(app, "app-update", label, true, None::<&str>)?)?;
+    }
+    menu.append(&MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?)?;
+    Ok(menu)
+}
+
 fn build_menu(app: &AppHandle, b: &StatusBundle, accounts: &[AccountView], extras: &TrayExtras) -> tauri::Result<Menu<Wry>> {
-    let running = b.status.backend_state == "Running";
+    let (toggle_label, toggle_enabled) = toggle_entry(Some(b)).unwrap_or(("Connect", false));
     let header = MenuItem::with_id(app, "status", status_line(b), false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", "Open Tailscale Manager", true, None::<&str>)?;
-    let toggle = MenuItem::with_id(app, "toggle", if running { "Disconnect" } else { "Connect" }, !matches!(b.status.backend_state.as_str(), "NeedsLogin" | "NoState"), None::<&str>)?;
+    let toggle = MenuItem::with_id(app, "toggle", toggle_label, toggle_enabled, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
@@ -224,6 +248,7 @@ fn on_menu(app: &AppHandle, event: MenuEvent) {
                 let target = target.to_string();
                 spawn_op(app, move |a| async move { crate::commands::set_exit_node_op(&a, &target).await });
             } else if let Some(account_id) = other.strip_prefix("account:") {
+                invalidate(app); // the click moved the tick; the switch may still fail
                 let account_id = account_id.to_string();
                 spawn_op(app, move |a| async move { crate::commands::switch_account_op(&a, &account_id).await.map(|_| ()) });
             }
@@ -247,7 +272,7 @@ where
     });
 }
 
-/// Creates the tray icon with a minimal menu; `update` fills in the real content once a status arrives.
+/// Creates the tray icon with a minimal menu; `refresh` fills in the real content once a status arrives.
 pub fn build(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Tailscale Manager", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
@@ -273,42 +298,50 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Refreshes icon, tooltip and (when its content changed) menu from the latest status.
-pub fn update(app: &AppHandle, b: &StatusBundle, accounts: &[AccountView]) {
+/// Brings icon, tooltip and (when its content changed) menu in line with the monitor's latest reading.
+///
+/// Runs on the main thread, and reads the state there: native menu calls from any other thread wait for the main
+/// thread, so a lock held across them would freeze the app when a menu click or a window command needs it too.
+/// Reading late also means that updates asked for at the same time cannot leave the older one showing.
+pub fn refresh(app: &AppHandle) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || apply(&handle));
+}
+
+fn apply(app: &AppHandle) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else { return };
-    apply_look(app, &tray, look(b), &format!("Tailscale Manager: {}", status_line(b)));
+    let monitor = app.state::<Monitor>();
+    let Some(latest) = monitor.latest() else { return };
+    let b = latest.as_deref().ok();
+    let accounts = monitor.accounts();
+    apply_look(app, &tray, b.map_or(Look::Off, look), &format!("Tailscale Manager: {}", b.map_or(UNAVAILABLE.to_string(), status_line)));
+
     let state = app.state::<TrayState>();
     let extras = state.extras.lock().clone();
-    let sig = signature(b, accounts, update_label(app).as_deref(), &extras);
-    let mut last = state.signature.lock();
-    if *last != sig
-        && let Ok(menu) = build_menu(app, b, accounts, &extras)
-    {
-        let _ = tray.set_menu(Some(menu));
-        *last = sig;
+    let sig = signature(b, &accounts, update_label(app).as_deref(), &extras);
+    if *state.signature.lock() == sig {
+        return;
+    }
+    let menu = match b {
+        Some(b) => build_menu(app, b, &accounts, &extras),
+        None => build_unavailable_menu(app),
+    };
+    if menu.and_then(|m| tray.set_menu(Some(m))).is_ok() {
+        *state.signature.lock() = sig;
     }
 }
 
-/// Sets icon and tooltip only when they changed.
+/// Sets icon and tooltip only when they changed. No lock is held while the tray is touched.
 fn apply_look(app: &AppHandle, tray: &tauri::tray::TrayIcon, look: Look, tooltip: &str) {
     let state = app.state::<TrayState>();
-    let mut applied = state.applied.lock();
-    if applied.1 != tooltip {
+    let before = std::mem::replace(&mut *state.applied.lock(), (Some(look), tooltip.to_string()));
+    if before.1 != tooltip {
         let _ = tray.set_tooltip(Some(tooltip.to_string()));
-        applied.1 = tooltip.to_string();
     }
-    if applied.0 != Some(look) {
-        if let Some(icon) = icon_for(look) {
-            let _ = tray.set_icon_templated(Some(icon));
-        }
-        applied.0 = Some(look);
-    }
-}
-
-/// Shown when Tailscale cannot be reached, so the tray never keeps claiming "Connected".
-pub fn show_unavailable(app: &AppHandle) {
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        apply_look(app, &tray, Look::Off, "Tailscale Manager: Tailscale is unavailable");
+    if before.0 != Some(look)
+        && let Some(icon) = icon_for(look)
+    {
+        let _ = tray.set_icon_templated(Some(icon));
     }
 }
 
@@ -331,10 +364,10 @@ mod tests {
         let b = bundle(status("Running", Some("b"), true), NOW);
         assert!(status_line(&a).starts_with("Connected · 3 of 4"));
         let none = TrayExtras::default();
-        assert_ne!(signature(&a, &[], None, &none), signature(&b, &[], None, &none), "exit node changes the menu");
+        assert_ne!(signature(Some(&a), &[], None, &none), signature(Some(&b), &[], None, &none), "exit node changes the menu");
         assert_eq!(exit_node_name(&b).as_deref(), Some("relay-box"));
-        assert_eq!(signature(&a, &[], None, &none), signature(&a, &[], None, &none));
-        assert_ne!(signature(&a, &[], None, &none), signature(&a, &[], Some("Update available: 2.0.0"), &none), "an app update changes the menu");
+        assert_eq!(signature(Some(&a), &[], None, &none), signature(Some(&a), &[], None, &none));
+        assert_ne!(signature(Some(&a), &[], None, &none), signature(Some(&a), &[], Some("Update available: 2.0.0"), &none), "an app update changes the menu");
     }
 
     #[test]
@@ -343,9 +376,23 @@ mod tests {
         let base = TrayExtras::default();
         let files = TrayExtras { files_waiting: 2, ..Default::default() };
         let suggested = TrayExtras { suggested_exit: Some("relay-box".into()), ..Default::default() };
-        assert_ne!(signature(&a, &[], None, &base), signature(&a, &[], None, &files));
-        assert_ne!(signature(&a, &[], None, &files), signature(&a, &[], None, &TrayExtras { files_waiting: 3, ..Default::default() }));
-        assert_ne!(signature(&a, &[], None, &base), signature(&a, &[], None, &suggested), "the suggested node is labelled in the submenu");
+        assert_ne!(signature(Some(&a), &[], None, &base), signature(Some(&a), &[], None, &files));
+        assert_ne!(signature(Some(&a), &[], None, &files), signature(Some(&a), &[], None, &TrayExtras { files_waiting: 3, ..Default::default() }));
+        assert_ne!(signature(Some(&a), &[], None, &base), signature(Some(&a), &[], None, &suggested), "the suggested node is labelled in the submenu");
+    }
+
+    #[test]
+    fn an_unreachable_tailscale_is_never_shown_as_connected() {
+        let up = bundle(status("Running", None, true), NOW);
+        let none = TrayExtras::default();
+        let gone = signature(None, &[], None, &none);
+        assert_ne!(signature(Some(&up), &[], None, &none), gone, "the menu is rebuilt, and again on recovery");
+        assert!(gone.contains("unavailable") && !gone.contains("Connected"));
+        assert_ne!(gone, signature(None, &[], Some("Update available: 2.0.0"), &none));
+        assert_eq!(toggle_entry(None), None, "neither connecting nor disconnecting can work");
+        assert_eq!(toggle_entry(Some(&up)), Some(("Disconnect", true)));
+        assert_eq!(toggle_entry(Some(&bundle(status("Stopped", None, true), NOW))), Some(("Connect", true)));
+        assert_eq!(toggle_entry(Some(&bundle(status("NeedsLogin", None, true), NOW))), Some(("Connect", false)));
     }
 
     #[test]

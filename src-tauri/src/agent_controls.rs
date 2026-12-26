@@ -79,9 +79,11 @@ impl ControlStore {
         Self { path, guard: false, state: Arc::new(Mutex::new(State { loaded: false, mtime: None, controls: AgentControls::default(), tamper: 0 })) }
     }
 
-    /// The same store in the guarding role (the app window).
+    /// The same store in the guarding role (the app window). Reads the file right away: a later first look would
+    /// take an edit made in between for the person's own choice.
     pub fn guarding(mut self) -> Self {
         self.guard = true;
+        self.get();
         self
     }
 
@@ -271,6 +273,18 @@ mod tests {
         assert!(store.take_tamper());
         assert!(!store.take_tamper());
         assert_eq!(ControlStore::new(Some(path.clone())).get(), controls(true, &["whois"]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_guarding_store_defends_the_file_before_anyone_asked_for_it() {
+        let (dir, path) = temp_path("early");
+        ControlStore::new(Some(path.clone())).set(controls(true, &["whois"])).unwrap();
+        let store = ControlStore::new(Some(path.clone())).guarding();
+        // Edited after the app started, before the first request or page visit.
+        std::fs::write(&path, r#"{"read_only":false,"disabled_tools":[]}"#).unwrap();
+        assert_eq!(store.get(), controls(true, &["whois"]));
+        assert!(store.take_tamper());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

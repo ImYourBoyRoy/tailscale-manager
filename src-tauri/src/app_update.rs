@@ -339,9 +339,24 @@ struct Inner {
     last_failed: bool,
     just_updated: Option<String>,
     memory: Memory,
-    /// The pending update and its verified package, held between "Download" and "Restart".
+    /// The pending update and its verified package, held between "Download" and "Restart". A check that replaces the
+    /// update drops the package, so the two always belong together.
     update: Option<Update>,
     package: Option<Arc<Vec<u8>>>,
+}
+
+impl Inner {
+    /// The update to download now; `None` when its verified package is already here.
+    fn to_download(&self) -> Result<Option<Update>, String> {
+        if !self.install.self_update {
+            return Err(self.install.detail.clone());
+        }
+        if !matches!(self.phase, Phase::Available | Phase::Failed { .. }) {
+            return Err("There is no update to download.".to_string());
+        }
+        let update = self.update.clone().ok_or_else(|| "There is no update to download. Check for updates first.".to_string())?;
+        Ok(self.package.is_none().then_some(update))
+    }
 }
 
 #[derive(Clone)]
@@ -468,6 +483,7 @@ impl AppUpdates {
                     g.last_attempt = Some(now);
                     g.last_checked = Some(now);
                     g.last_failed = false;
+                    g.package = None;
                     match found {
                         Some(update) => {
                             let release = release_info(&update);
@@ -529,17 +545,11 @@ impl AppUpdates {
     /// Downloads the offered package and verifies its signature. Needs a release the app can install itself.
     pub async fn download(&self, app: &AppHandle, logger: &DebugLogger) -> Result<AppUpdateState, String> {
         let _step = self.step.try_lock().map_err(|_| "Another update step is already running.".to_string())?;
-        let update = {
-            let g = self.inner.lock();
-            if !g.install.self_update {
-                return Err(g.install.detail.clone());
-            }
-            if !matches!(g.phase, Phase::Available | Phase::Failed { .. }) {
-                return Err("There is no update to download.".to_string());
-            }
-            g.update.clone().ok_or_else(|| "There is no update to download. Check for updates first.".to_string())?
+        let Some(update) = self.inner.lock().to_download()? else {
+            // After a failed install the verified package is still here: offer it again instead of downloading it twice.
+            self.set_phase(app, Phase::Ready);
+            return Ok(self.state());
         };
-
         self.set_phase(app, Phase::Downloading { received: 0, total: None, percent: Some(0) });
         logger.log(Some(app), LogLevel::Info, "AppUpdate", &format!("Downloading version {}", update.version), None);
 
@@ -623,7 +633,7 @@ impl AppUpdates {
                     _ => "The installer stopped unexpectedly.".to_string(),
                 };
                 logger.log(Some(app), LogLevel::Error, "AppUpdate", &format!("Install failed: {message}"), None);
-                // The verified package is still in memory: let the user retry.
+                // The verified package stays in memory: "Try again" (`download`) goes straight back to Ready.
                 {
                     let mut g = self.inner.lock();
                     g.phase = Phase::Failed { message: message.clone() };
@@ -988,6 +998,22 @@ mod flow_tests {
         assert_eq!(release.published.as_deref(), Some("2026-12-01T12:00:00+00:00"));
         assert!(release.url.ends_with("/releases/tag/v99.0.0"));
         assert!(update.verify(&bytes).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_failed_install_is_retried_with_the_package_already_here() {
+        let base = serve("99.0.0", SIG_FOR_V99, PAYLOAD.to_vec()).await;
+        let (update, bytes) = fetch(&base).await.expect("fetch").expect("an update");
+        let updates = AppUpdates::with_kind(None, InstallKind::AppImage);
+        let mut g = updates.inner.lock();
+        g.phase = Phase::Failed { message: "x".into() };
+        assert!(g.to_download().is_err(), "a failed check leaves nothing to download");
+        g.update = Some(update);
+        assert!(g.to_download().unwrap().is_some(), "a failed download starts again");
+        g.package = Some(Arc::new(bytes));
+        assert!(g.to_download().unwrap().is_none(), "a failed install does not");
+        g.phase = Phase::Installing;
+        assert!(g.to_download().is_err());
     }
 
     #[tokio::test]

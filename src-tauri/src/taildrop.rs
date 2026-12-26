@@ -184,7 +184,13 @@ impl FilesMonitor {
     /// Reads the inbox when due (or when `force`d after the user received files) and publishes changes:
     /// the `files-waiting` event, a tray rebuild, and at most one notification per batch of arrivals.
     pub async fn poll(&self, app: &AppHandle, logger: &DebugLogger, force: bool) {
-        let Ok(_one_at_a_time) = self.busy.try_lock() else { return };
+        // A read already running may hold the listing from before the files were received: wait, then read again.
+        let _one_at_a_time = if force {
+            self.busy.lock().await
+        } else {
+            let Ok(turn) = self.busy.try_lock() else { return };
+            turn
+        };
         let use_socket = {
             let s = self.state.lock();
             if !force && s.quiet_until.is_some_and(|t| Instant::now() < t) {

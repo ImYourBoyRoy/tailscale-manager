@@ -10,15 +10,17 @@ use crate::accounts::{AccountStore, AccountView};
 use crate::debug_logger::{DebugLogger, LogLevel};
 use crate::events::{self, Notice};
 use crate::insights::{self, StatusBundle};
+use crate::live::{HistoryEntry, Live};
 use crate::localapi;
+use crate::pending_watch::PendingWatch;
 use crate::settings::SettingsStore;
 use crate::taildrop::{FilesMonitor, WaitingFile};
 use crate::tailscale::TailscaleCli;
 use crate::tray;
 use crate::tray_menu;
 use parking_lot::{Mutex, RwLock};
-use std::collections::HashSet;
-use std::sync::Arc;
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_notification::NotificationExt;
@@ -30,12 +32,16 @@ const ACCOUNTS_INTERVAL: Duration = Duration::from_secs(30);
 /// After a LocalAPI failure, use the CLI alone for this long (each failed connect costs time).
 const LOCALAPI_COOLDOWN: Duration = Duration::from_secs(60);
 
-type Latest = Option<Result<StatusBundle, String>>;
+type Latest = Option<Result<Arc<StatusBundle>, String>>;
 
 struct Inner {
     latest: RwLock<Latest>,
-    prev: Mutex<Option<StatusBundle>>,
-    seen: Mutex<HashSet<String>>,
+    prev: Mutex<Option<Arc<StatusBundle>>>,
+    memory: Mutex<events::Memory>,
+    /// Traffic rates and the history of what happened.
+    live: Mutex<Live>,
+    /// Policy changes waiting for approval, filed by this process or by an agent's own `--mcp-stdio` one.
+    pending: OnceLock<PendingWatch>,
     accounts: RwLock<Vec<AccountView>>,
     accounts_at: Mutex<Option<Instant>>,
     /// Separate cooldowns: failing to list profiles (needs more permission) must not disable status reads.
@@ -68,7 +74,9 @@ impl Monitor {
             inner: Arc::new(Inner {
                 latest: RwLock::new(None),
                 prev: Mutex::new(None),
-                seen: Mutex::new(HashSet::new()),
+                memory: Mutex::default(),
+                live: Mutex::default(),
+                pending: OnceLock::new(),
                 accounts: RwLock::new(Vec::new()),
                 accounts_at: Mutex::new(None),
                 status_retry_at: Mutex::new(None),
@@ -84,6 +92,42 @@ impl Monitor {
     /// The most recent result (a bundle or the last error), if any poll has completed.
     pub fn latest(&self) -> Latest {
         self.inner.latest.read().clone()
+    }
+
+    /// The accounts as last read (for the tray).
+    pub fn accounts(&self) -> Vec<AccountView> {
+        self.inner.accounts.read().clone()
+    }
+
+    /// Takes over an account list that was just read for the window, so the tray agrees with it.
+    pub fn set_accounts(&self, app: &AppHandle, views: Vec<AccountView>) {
+        *self.inner.accounts_at.lock() = Some(Instant::now());
+        *self.inner.accounts.write() = views;
+        tray::refresh(app);
+    }
+
+    /// The account list changed or may have: read it again with the next status.
+    pub fn accounts_changed(&self) {
+        *self.inner.accounts_at.lock() = None;
+    }
+
+    /// What happened since the app started, newest first.
+    pub fn history(&self) -> Vec<HistoryEntry> {
+        self.inner.live.lock().history()
+    }
+
+    /// Starts watching the policy changes waiting in the app data folder. Those there now are not news.
+    pub fn watch_pending(&self, data_dir: PathBuf) {
+        let _ = self.inner.pending.set(PendingWatch::new(data_dir));
+    }
+
+    /// Announces policy changes that were filed since the last look, whichever process filed them.
+    pub fn check_pending(&self, app: &AppHandle, logger: &DebugLogger) {
+        let Some(change) = self.inner.pending.get().and_then(PendingWatch::check) else { return };
+        for account in &change.new_accounts {
+            deliver(app, logger, &crate::pending_watch::notice(account));
+        }
+        let _ = app.emit("admin-pending", ());
     }
 
     /// Files waiting in the Taildrop inbox as of the last read.
@@ -111,13 +155,15 @@ impl Monitor {
         // "No suggestion available" is an ordinary answer, not an error worth logging.
         let name = TailscaleCli::suggest_exit_node(Some(app), logger).await.ok().flatten();
         tray::set_suggested_exit(app, name);
-        self.republish_tray(app);
+        tray::refresh(app);
     }
 
-    /// Everything that follows a status read but must not delay it: the inbox and the exit-node suggestion.
-    fn spawn_follow_ups(&self, app: &AppHandle, logger: &DebugLogger, bundle: StatusBundle) {
+    /// Everything that follows a status read but must not delay it: the inbox, policy changes waiting for
+    /// approval and the exit-node suggestion.
+    fn spawn_follow_ups(&self, app: &AppHandle, logger: &DebugLogger, bundle: Arc<StatusBundle>) {
         let (this, app, logger) = (self.clone(), app.clone(), logger.clone());
         tauri::async_runtime::spawn(async move {
+            this.check_pending(&app, &logger);
             this.poll_files(&app, &logger, false).await;
             this.refresh_suggestion(&app, &logger, &bundle).await;
         });
@@ -183,12 +229,14 @@ impl Monitor {
     }
 
     /// One poll cycle: read, derive, snapshot, notify, publish. Also used for on-demand refreshes.
-    pub async fn refresh(&self, app: &AppHandle, logger: &DebugLogger) -> Result<StatusBundle, String> {
+    pub async fn refresh(&self, app: &AppHandle, logger: &DebugLogger) -> Result<Arc<StatusBundle>, String> {
         let _serialised = self.inner.refresh_lock.lock().await;
         self.refresh_accounts_if_stale(app, logger).await;
         match self.read_status(app, logger).await {
             Ok(status) => {
-                let bundle = insights::bundle(status, chrono::Utc::now().timestamp_millis());
+                let mut bundle = insights::bundle(status, chrono::Utc::now().timestamp_millis());
+                bundle.live = self.inner.live.lock().throughput(&bundle);
+                let bundle = Arc::new(bundle);
                 self.process(app, logger, &bundle);
                 self.spawn_follow_ups(app, logger, bundle.clone());
                 Ok(bundle)
@@ -196,7 +244,7 @@ impl Monitor {
             Err(e) => {
                 *self.inner.latest.write() = Some(Err(e.clone()));
                 let _ = app.emit("status-error", &e);
-                tray::show_unavailable(app);
+                tray::refresh(app);
                 Err(e)
             }
         }
@@ -205,31 +253,33 @@ impl Monitor {
     /// Rebuilds the tray from the last status (used when something other than Tailscale changed it,
     /// such as an app update becoming available).
     pub fn republish_tray(&self, app: &AppHandle) {
-        if let Some(Ok(bundle)) = self.inner.latest.read().as_ref() {
-            tray::update(app, bundle, &self.inner.accounts.read());
-        }
+        tray::refresh(app);
     }
 
-    fn process(&self, app: &AppHandle, logger: &DebugLogger, bundle: &StatusBundle) {
+    fn process(&self, app: &AppHandle, logger: &DebugLogger, bundle: &Arc<StatusBundle>) {
         // Keep a throttled snapshot of the active account for the all-accounts view.
         if let Err(e) = app.state::<AccountStore>().maybe_snapshot(&bundle.status, false) {
             logger.log(Some(app), LogLevel::Warn, "Accounts", &format!("Could not save account snapshot: {}", e), None);
         }
 
         let prefs = app.state::<SettingsStore>().get().notifications;
-        let notices = {
-            let prev = self.inner.prev.lock();
-            let mut seen = self.inner.seen.lock();
-            events::diff(prev.as_ref(), bundle, &prefs, &mut seen)
-        };
+        let prev = self.inner.prev.lock().replace(bundle.clone());
+        let notices = events::diff(prev.as_deref(), bundle, &prefs, &mut self.inner.memory.lock());
         for n in &notices {
             deliver(app, logger, n);
         }
 
-        *self.inner.prev.lock() = Some(bundle.clone());
+        let history = {
+            let mut live = self.inner.live.lock();
+            live.record(prev.as_deref(), bundle).then(|| live.history())
+        };
+        if let Some(h) = history {
+            let _ = app.emit("history-update", h);
+        }
+
         *self.inner.latest.write() = Some(Ok(bundle.clone()));
-        let _ = app.emit("status-update", bundle);
-        tray::update(app, bundle, &self.inner.accounts.read());
+        let _ = app.emit("status-update", bundle.as_ref());
+        tray::refresh(app);
     }
 
     /// Starts the background loop. Polls immediately, then on the adaptive cadence or when woken.
@@ -240,7 +290,17 @@ impl Monitor {
         let waker = self.clone();
         tauri::async_runtime::spawn(async move {
             let (_keep_alive, stop) = tokio::sync::watch::channel(false);
-            let _ = localapi::watch_ipn_bus(move |_| waker.wake(), stop).await;
+            let _ = localapi::watch_ipn_bus(
+                move |change| {
+                    // Signing in and switching (also from a terminal) change which accounts there are.
+                    if change.login || change.state {
+                        waker.accounts_changed();
+                    }
+                    waker.wake();
+                },
+                stop,
+            )
+            .await;
         });
 
         tauri::async_runtime::spawn(async move {

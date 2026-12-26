@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_autostart::ManagerExt as _;
+use tauri_plugin_dialog::DialogExt as _;
 
 type Res<T> = Result<T, String>;
 
@@ -142,7 +143,9 @@ pub(crate) async fn switch_account_op(app: &AppHandle, id: &str) -> Res<String> 
     {
         state.logger.log(Some(app), LogLevel::Warn, "Accounts", &format!("Could not save account snapshot: {}", e), None);
     }
-    TailscaleCli::switch_profile(id, Some(app), &state.logger).await
+    let r = TailscaleCli::switch_profile(id, Some(app), &state.logger).await;
+    app.state::<Monitor>().accounts_changed();
+    r
 }
 
 // ---------------------------------------------------------------------------
@@ -156,12 +159,19 @@ pub async fn get_status_bundle(app: AppHandle, state: State<'_, AppState>, monit
         Some(r) => r,
         None => monitor.refresh(&app, &state.logger).await,
     }
+    .map(Arc::unwrap_or_clone)
 }
 
 /// Forces a fresh read now (after a user action) and returns it.
 #[tauri::command]
 pub async fn refresh_status(app: AppHandle, state: State<'_, AppState>, monitor: State<'_, Monitor>) -> Res<StatusBundle> {
-    monitor.refresh(&app, &state.logger).await
+    monitor.refresh(&app, &state.logger).await.map(Arc::unwrap_or_clone)
+}
+
+/// What happened on the tailnet since the app started, newest first (also pushed as `history-update`).
+#[tauri::command]
+pub fn get_history(monitor: State<'_, Monitor>) -> Vec<crate::live::HistoryEntry> {
+    monitor.history()
 }
 
 #[tauri::command]
@@ -234,6 +244,7 @@ pub async fn suggest_exit_node(app: AppHandle, state: State<'_, AppState>) -> Re
 #[tauri::command]
 pub async fn tailscale_logout(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
     let r = TailscaleCli::logout(Some(&app), &state.logger).await;
+    app.state::<Monitor>().accounts_changed();
     poke(&app);
     r
 }
@@ -315,11 +326,47 @@ pub async fn ping_peer(target: String, app: AppHandle, state: State<'_, AppState
     TailscaleCli::ping_peer(&target, Some(&app), &state.logger).await
 }
 
+/// Opens a terminal with `ssh <host>` for a device that offers Tailscale SSH. The window names the device only.
 #[tauri::command]
-pub async fn forget_peer(target: String, app: AppHandle, state: State<'_, AppState>) -> Res<String> {
-    let r = TailscaleCli::forget_peer(&target, Some(&app), &state.logger).await;
-    poke(&app);
-    r
+pub async fn open_ssh(id: String, monitor: State<'_, Monitor>) -> Res<()> {
+    let bundle = monitor.latest().ok_or("Tailscale has not been read yet. Try again in a moment.")??;
+    crate::terminal::open_ssh(crate::terminal::command_for(&bundle, &id)?)
+}
+
+/// A file chooser attached to the main window.
+fn chooser(app: &AppHandle, title: &str) -> tauri_plugin_dialog::FileDialogBuilder<tauri::Wry> {
+    let dialog = app.dialog().file().set_title(title);
+    match app.get_webview_window("main") {
+        Some(w) => dialog.set_parent(&w),
+        None => dialog,
+    }
+}
+
+fn chosen_path(p: tauri_plugin_dialog::FilePath) -> Res<String> {
+    let path = p.into_path().map_err(|e| e.to_string())?;
+    path.into_os_string().into_string().map_err(|_| "The name of this file or folder cannot be used: it is not valid text.".to_string())
+}
+
+/// Lets the user choose files (to send). Empty when they cancel.
+#[tauri::command]
+pub async fn pick_files(app: AppHandle) -> Res<Vec<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    chooser(&app, "Choose files").pick_files(move |files| {
+        let _ = tx.send(files);
+    });
+    let files = rx.await.map_err(|_| "The file chooser could not be opened.".to_string())?;
+    files.unwrap_or_default().into_iter().map(chosen_path).collect()
+}
+
+/// Lets the user choose a folder. `None` when they cancel.
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle) -> Res<Option<String>> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    chooser(&app, "Choose a folder").pick_folder(move |folder| {
+        let _ = tx.send(folder);
+    });
+    let folder = rx.await.map_err(|_| "The folder chooser could not be opened.".to_string())?;
+    folder.map(chosen_path).transpose()
 }
 
 /// Stable IDs of the devices the user starred.
@@ -347,10 +394,12 @@ pub async fn generate_auth_url(app: AppHandle, state: State<'_, AppState>) -> Re
 
 /// Lists accounts signed in on this device, merged with local labels and snapshot summaries.
 #[tauri::command]
-pub async fn list_accounts(app: AppHandle, state: State<'_, AppState>, accounts: State<'_, AccountStore>) -> Res<Vec<AccountView>> {
+pub async fn list_accounts(app: AppHandle, state: State<'_, AppState>, accounts: State<'_, AccountStore>, monitor: State<'_, Monitor>) -> Res<Vec<AccountView>> {
     let profiles = TailscaleCli::list_profiles(Some(&app), &state.logger).await?;
     observe_control_server(&app, &profiles).await;
-    Ok(accounts.views(&profiles))
+    let views = accounts.views(&profiles);
+    monitor.set_accounts(&app, views.clone());
+    Ok(views)
 }
 
 #[tauri::command]
@@ -405,6 +454,7 @@ pub async fn remove_account(id: String, app: AppHandle, state: State<'_, AppStat
             state.logger.log(Some(&app), LogLevel::Warn, "Accounts", &format!("Could not clear stored account data: {}", e), None);
         }
     }
+    app.state::<Monitor>().accounts_changed();
     poke(&app);
     Ok(out)
 }

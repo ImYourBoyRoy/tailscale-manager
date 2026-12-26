@@ -19,7 +19,7 @@ use crate::agent_schema;
 use crate::agent_tools;
 use crate::debug_logger::{DebugLogger, LogLevel};
 use crate::mcp_guide;
-use crate::tailscale::{TailscaleCli, TailscaleUpOptions};
+use crate::tailscale::{TailscaleCli, TailscaleUpOptions, validate_target};
 use axum::{
     Json, Router,
     extract::{Request, State},
@@ -35,6 +35,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub const MCP_PORT: u16 = 46382;
+/// Requests from one stdio client that may be running or waiting at once; more are read when one finishes.
+const MAX_IN_FLIGHT: usize = 16;
 const BIND_RETRY: std::time::Duration = std::time::Duration::from_secs(10);
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 const PROTOCOL_VERSION: &str = "2025-06-18";
@@ -75,6 +77,8 @@ pub struct McpState {
     controls: ControlStore,
     /// A short record of what agents did.
     activity: ActivityLog,
+    /// Held while a tool changes something, so two changes never overlap (see `takes_turns`).
+    changes: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl McpState {
@@ -88,6 +92,7 @@ impl McpState {
             admin: None,
             controls: ControlStore::new(None),
             activity: ActivityLog::new(None),
+            changes: Arc::default(),
         }
     }
 
@@ -98,7 +103,7 @@ impl McpState {
         self
     }
 
-    /// Makes the window's copy of the controls the truth: an outside edit of the file is undone (see `ControlStore`).
+    /// Makes the window's copy of the controls the truth from now on: an outside edit of the file is undone (see `ControlStore`).
     pub fn guard_controls(mut self) -> Self {
         self.controls = self.controls.guarding();
         self
@@ -418,37 +423,34 @@ async fn handle_root(headers: axum::http::HeaderMap) -> Response {
     .into_response()
 }
 
-async fn handle_api_status(State(state): State<McpState>) -> impl IntoResponse {
-    match TailscaleCli::get_status(None, &state.logger).await {
-        Ok(status) => (
-            StatusCode::OK,
-            Json(json!({ "success": true, "status": status })),
-        ),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "success": false, "error": err })),
-        ),
+/// Runs a request to its end even when the client hangs up: a change that was started must finish and be recorded.
+async fn to_the_end<T: Send + 'static>(work: impl Future<Output = T> + Send + 'static) -> Result<T, Response> {
+    tokio::spawn(work).await.map_err(|_| deny(StatusCode::INTERNAL_SERVER_ERROR, "The request failed inside the app"))
+}
+
+/// A read-only tool as a plain HTTP endpoint: the same controls and the same activity record as over MCP.
+async fn tool_as_api(state: McpState, tool: &'static str, field: &'static str) -> Response {
+    match to_the_end(async move { run_tool(&state, tool, &json!({}), true).await }).await {
+        Ok(Ok(result)) => Json(json!({ "success": true, field: result["structuredContent"] })).into_response(),
+        Ok(Err(e)) => deny(if e.blocked { StatusCode::FORBIDDEN } else { StatusCode::INTERNAL_SERVER_ERROR }, &e.message),
+        Err(response) => response,
     }
 }
 
-async fn handle_api_peers(State(state): State<McpState>) -> impl IntoResponse {
-    match TailscaleCli::get_status(None, &state.logger).await {
-        Ok(status) => (
-            StatusCode::OK,
-            Json(json!({ "success": true, "peers": status.peer })),
-        ),
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "success": false, "error": err })),
-        ),
-    }
+async fn handle_api_status(State(state): State<McpState>) -> Response {
+    tool_as_api(state, "get_status", "status").await
+}
+
+async fn handle_api_peers(State(state): State<McpState>) -> Response {
+    tool_as_api(state, "list_peers", "peers").await
 }
 
 async fn handle_jsonrpc(State(state): State<McpState>, Json(req): Json<JsonRpcRequest>) -> Response {
-    match dispatch(&state, req).await {
-        Some(resp) => Json(resp).into_response(),
+    match to_the_end(async move { dispatch(&state, req).await }).await {
+        Ok(Some(resp)) => Json(resp).into_response(),
         // Notifications get no JSON-RPC response body.
-        None => StatusCode::ACCEPTED.into_response(),
+        Ok(None) => StatusCode::ACCEPTED.into_response(),
+        Err(response) => response,
     }
 }
 
@@ -809,19 +811,24 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
             })))
         }
         "connect" => {
-            let exit_node = args
-                .get("exit_node")
-                .and_then(|v| v.as_str())
-                .map(|s| s.to_string());
+            let exit_node = match args.get("exit_node") {
+                None | Some(Value::Null) => None,
+                Some(v) => Some(v.as_str().ok_or("'exit_node' must be a string")?.trim()),
+            };
+            if let Some(node) = exit_node.filter(|n| !n.is_empty()) {
+                validate_target(node, "exit node")?;
+            }
             // The SSH server is the person's choice, exactly as in set_prefs.
             if args.get("ssh").is_some() {
                 return Err("'ssh' cannot be changed through the agent interface. The person can switch Tailscale SSH on in the app (Settings).".to_string());
             }
-            // Plain `tailscale up` plus the requested extras: never force other preferences (e.g. DNS) on the user.
-            let opts = TailscaleUpOptions { exit_node, ..Default::default() };
-            TailscaleCli::up(opts, None, &state.logger)
-                .await
-                .map(text_result)
+            // Plain `tailscale up`: with any flag it refuses unless every other changed setting is repeated too.
+            let said = TailscaleCli::up(TailscaleUpOptions::default(), None, &state.logger).await?;
+            let Some(node) = exit_node else { return Ok(text_result(said)) };
+            TailscaleCli::set_exit_node(node, None, &state.logger).await.map_err(|e| {
+                format!("Tailscale is connected, but the exit node was NOT changed, so traffic does not go through the one you asked for: {e}")
+            })?;
+            Ok(text_result(if node.is_empty() { "Connected. No exit node is used.".to_string() } else { format!("Connected. The exit node is set to {node}.") }))
         }
         "list_accounts" => TailscaleCli::list_profiles(None, &state.logger)
             .await
@@ -926,28 +933,57 @@ fn tool_is_write(name: &str) -> Option<bool> {
         .map(|t| t["annotations"]["readOnlyHint"] != true)
 }
 
-/// Runs one tool under the person's controls and, when `record` is set, notes it in the activity record.
-/// Refusals come back as tool errors so an agent reads them like any other failure.
-async fn run_tool(state: &McpState, name: &str, args: &Value, record: bool) -> Result<Value, String> {
-    let started_write = tool_is_write(name);
-    let write = started_write.unwrap_or(false);
-    let outcome = match started_write {
-        None => Err(format!("Unknown tool: {name}")),
-        Some(w) => match agent_controls::check(&state.controls_now(), name, w) {
-            Err(why) => {
-                note_activity(state, record, name, write, agent_activity::Outcome::Blocked, args, &why);
-                return Err(why);
-            }
-            Ok(()) => call_tool(state, name, args).await,
-        },
-    };
-    match &outcome {
-        Ok(_) => note_activity(state, record, name, write, agent_activity::Outcome::Ok, args, ""),
-        Err(e) => note_activity(state, record, name, write, agent_activity::Outcome::Error, args, e),
-    }
-    outcome
+/// Tools that wait for each other: everything that changes a setting. Sending a file changes none and can take an
+/// hour, so it must not hold up `disconnect`.
+fn takes_turns(name: &str) -> bool {
+    name != "send_file" && tool_is_write(name) == Some(true)
 }
 
+/// Why a tool did not run or failed; `blocked` when the person's controls refused it.
+struct ToolError {
+    blocked: bool,
+    message: String,
+}
+
+/// Runs one tool under the person's controls and, when `record` is set, notes it in the activity record.
+/// Refusals come back as tool errors so an agent reads them like any other failure.
+async fn run_tool(state: &McpState, name: &str, args: &Value, record: bool) -> Result<Value, ToolError> {
+    let Some(write) = tool_is_write(name) else {
+        let message = format!("Unknown tool: {name}");
+        // The name is whatever the caller wrote, so it is not kept.
+        note_activity(state, record, "unknown", false, agent_activity::Outcome::Error, &json!({}), agent_activity::failure_note(&message));
+        return Err(ToolError { blocked: false, message });
+    };
+    let mut allowed = agent_controls::check(&state.controls_now(), name, write);
+    let mut _turn = None;
+    if allowed.is_ok() && takes_turns(name) {
+        _turn = Some(state.changes.lock().await);
+        // The person may have changed their mind while this call waited.
+        allowed = agent_controls::check(&state.controls_now(), name, write);
+    }
+    if let Err(message) = allowed {
+        note_activity(state, record, name, write, agent_activity::Outcome::Blocked, args, &message);
+        return Err(ToolError { blocked: true, message });
+    }
+    let outcome = call_tool(state, name, args).await;
+    match &outcome {
+        Ok(_) => note_activity(state, record, name, write, agent_activity::Outcome::Ok, args, ""),
+        Err(e) => note_activity(state, record, name, write, agent_activity::Outcome::Error, args, agent_activity::failure_note(e)),
+    }
+    outcome.map_err(|message| ToolError { blocked: false, message })
+}
+
+/// The argument names a tool has, from its schema.
+fn argument_names(tool: &str) -> Vec<String> {
+    tool_definitions()
+        .as_array()
+        .and_then(|a| a.iter().find(|t| t["name"] == tool))
+        .and_then(|t| t["inputSchema"]["properties"].as_object())
+        .map(|p| p.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+/// `note` must not repeat anything the caller sent.
 fn note_activity(state: &McpState, record: bool, tool: &str, write: bool, outcome: agent_activity::Outcome, args: &Value, note: &str) {
     if !record {
         return;
@@ -957,7 +993,7 @@ fn note_activity(state: &McpState, record: bool, tool: &str, write: bool, outcom
         tool: tool.to_string(),
         write,
         outcome,
-        arg_names: agent_activity::arg_names(args),
+        arg_names: agent_activity::arg_names(args, &argument_names(tool)),
         note: agent_activity::short_note(note),
     });
 }
@@ -1017,7 +1053,7 @@ pub async fn dispatch_with(state: &McpState, req: JsonRpcRequest, record: bool) 
             match run_tool(state, tool_name, &arguments, record).await {
                 Ok(result) => ok_response(id, result),
                 // Per MCP, tool failures are reported inside a successful result with isError.
-                Err(e) => ok_response(id, json!({ "content": [{ "type": "text", "text": e }], "isError": true })),
+                Err(e) => ok_response(id, json!({ "content": [{ "type": "text", "text": e.message }], "isError": true })),
             }
         }
         "resources/list" => ok_response(id, mcp_guide::resources_list()),
@@ -1032,7 +1068,7 @@ pub async fn dispatch_with(state: &McpState, req: JsonRpcRequest, record: bool) 
                     };
                     match text {
                         Ok(text) => ok_response(id, json!({ "contents": [{ "uri": r.uri, "mimeType": r.mime, "text": text }] })),
-                        Err(e) => err_response(id, -32603, e),
+                        Err(e) => err_response(id, -32603, e.message),
                     }
                 }
             }
@@ -1052,9 +1088,72 @@ pub async fn dispatch_with(state: &McpState, req: JsonRpcRequest, record: bool) 
     Some(response)
 }
 
+/// Whether a request may take long (it runs a tool) and, if so, whether it has to wait for its turn.
+/// `None`: answered at once and in order, `initialize` above all.
+fn tool_turn(req: &JsonRpcRequest) -> Option<bool> {
+    match req.method.as_str() {
+        "tools/call" => Some(req.params.as_ref().and_then(|p| p["name"].as_str()).is_some_and(takes_turns)),
+        "resources/read" => Some(false),
+        _ => None,
+    }
+}
+
+/// The tool requests of one stdio client. Reads run side by side; changes run one at a time, in the order they came.
+struct InFlight {
+    state: McpState,
+    tasks: tokio::task::JoinSet<Option<JsonRpcResponse>>,
+    /// The request id of each running task, to answer even if it panics (`None` for a notification).
+    ids: std::collections::HashMap<tokio::task::Id, Option<Value>>,
+    changing: Option<tokio::task::Id>,
+    waiting: std::collections::VecDeque<JsonRpcRequest>,
+}
+
+impl InFlight {
+    fn new(state: &McpState) -> Self {
+        Self { state: state.clone(), tasks: Default::default(), ids: Default::default(), changing: None, waiting: Default::default() }
+    }
+
+    fn len(&self) -> usize {
+        self.tasks.len() + self.waiting.len()
+    }
+
+    fn spawn(&mut self, req: JsonRpcRequest) -> tokio::task::Id {
+        let (state, id) = (self.state.clone(), req.id.clone());
+        let task = self.tasks.spawn(async move { dispatch(&state, req).await }).id();
+        self.ids.insert(task, id);
+        task
+    }
+
+    fn add(&mut self, req: JsonRpcRequest, takes_turn: bool) {
+        if !takes_turn {
+            self.spawn(req);
+        } else if self.changing.is_some() {
+            self.waiting.push_back(req);
+        } else {
+            self.changing = Some(self.spawn(req));
+        }
+    }
+
+    /// Waits for the next request to finish and returns its reply. Cancel safe. Call only when `len()` is not zero.
+    async fn finished(&mut self) -> Option<JsonRpcResponse> {
+        let (task, reply) = match self.tasks.join_next_with_id().await? {
+            Ok((task, reply)) => (task, Ok(reply)),
+            Err(e) => (e.id(), Err(())),
+        };
+        let id = self.ids.remove(&task).flatten();
+        if self.changing == Some(task) {
+            self.changing = self.waiting.pop_front().map(|next| self.spawn(next));
+        }
+        reply.unwrap_or_else(|()| id.map(|id| err_response(id, -32603, "The request failed inside the app".to_string())))
+    }
+}
+
 /// MCP over stdio (one JSON-RPC message per line), for clients that launch the server as a subprocess
 /// (`tailscale-manager --mcp-stdio`). No token is needed: the parent process owns the pipes. Everything
 /// except protocol JSON must go to stderr, never stdout.
+///
+/// A slow tool does not hold up the others. Only this loop writes, so replies are always whole lines. At the end of
+/// the input everything already asked for is finished first.
 pub async fn run_stdio<R, W>(state: &McpState, reader: R, mut writer: W) -> std::io::Result<()>
 where
     R: tokio::io::AsyncBufRead + Unpin,
@@ -1062,22 +1161,53 @@ where
 {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
     let mut lines = reader.lines();
-    while let Some(line) = lines.next_line().await? {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let reply = match serde_json::from_str::<JsonRpcRequest>(&line) {
-            Ok(req) => dispatch(state, req).await,
-            Err(e) => Some(err_response(Value::Null, -32700, format!("Parse error: {}", e))),
+    let mut work = InFlight::new(state);
+    let mut open = true;
+    let mut result = Ok(());
+    while open || work.len() > 0 {
+        let reply = tokio::select! {
+            reply = work.finished(), if work.len() > 0 => reply,
+            line = lines.next_line(), if open && work.len() < MAX_IN_FLIGHT => match line {
+                Ok(Some(line)) if line.trim().is_empty() => None,
+                Ok(Some(line)) => match serde_json::from_str::<JsonRpcRequest>(&line) {
+                    Ok(req) => match tool_turn(&req) {
+                        Some(takes_turn) => {
+                            work.add(req, takes_turn);
+                            None
+                        }
+                        None => dispatch(state, req).await,
+                    },
+                    Err(e) => Some(err_response(Value::Null, -32700, format!("Parse error: {}", e))),
+                },
+                Ok(None) => {
+                    open = false;
+                    None
+                }
+                Err(e) => {
+                    open = false;
+                    result = Err(e);
+                    None
+                }
+            },
         };
-        if let Some(resp) = reply {
+        if let Some(resp) = reply
+            && result.is_ok()
+        {
             let mut out = serde_json::to_vec(&resp).unwrap_or_default();
             out.push(b'\n');
-            writer.write_all(&out).await?;
-            writer.flush().await?;
+            let written = async {
+                writer.write_all(&out).await?;
+                writer.flush().await
+            };
+            if let Err(e) = written.await {
+                // Nobody is listening any more: let what is running finish (and be recorded), start nothing new.
+                open = false;
+                work.waiting.clear();
+                result = Err(e);
+            }
         }
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]
@@ -1190,6 +1320,19 @@ mod tests {
         assert!(log.iter().any(|e| e.tool == "whois" && e.outcome == agent_activity::Outcome::Blocked));
         let raw = std::fs::read_to_string(dir.join("agent-activity.jsonl")).unwrap();
         assert!(!raw.contains("100.64.0.1"), "argument values are never recorded");
+
+        // Nor when a call fails with an error that repeats them, or names a tool or argument that does not exist.
+        state.controls().set(agent_controls::AgentControls::default()).unwrap();
+        for (tool, args) in [("set_prefs", json!({"subnet_routes": ["192.168.77.5/24"]})), ("SECRET-tool", json!({"SECRET-arg": 1})), ("whois", json!({"target": "SECRET host", "SECRET-arg": 1}))] {
+            let r = dispatch(&state, rpc("tools/call", json!({"name": tool, "arguments": args}))).await.unwrap().result.unwrap();
+            assert_eq!(r["isError"], true);
+        }
+        let raw = std::fs::read_to_string(dir.join("agent-activity.jsonl")).unwrap();
+        assert!(!raw.contains("SECRET") && !raw.contains("192.168.77"), "{raw}");
+        let log = state.activity().recent(3);
+        assert_eq!((log[0].tool.as_str(), log[1].tool.as_str()), ("whois", "unknown"));
+        assert_eq!(log[0].arg_names, vec!["(other)", "target"]);
+        assert_eq!(log[2].note, "The arguments were not accepted.");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1472,5 +1615,189 @@ mod tests {
         assert_eq!(lines[0]["result"]["serverInfo"]["name"], "tailscale-manager");
         assert_eq!(lines[1]["error"]["code"], -32700);
         assert!(lines[2]["result"]["tools"].as_array().unwrap().iter().any(|t| t["name"] == "get_status"));
+    }
+    /// Tests that run a stand-in `tailscale` (a shell script), so nothing reaches the real one.
+    #[cfg(unix)]
+    mod stand_in {
+        use super::*;
+        use std::os::unix::fs::PermissionsExt;
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        const PATIENCE: Duration = Duration::from_secs(20);
+
+        struct Cli {
+            dir: PathBuf,
+            state: McpState,
+            _turn: tokio::sync::MutexGuard<'static, ()>,
+        }
+
+        impl Cli {
+            /// `script` sees the subcommand as `$1` and its own folder as `$D`; every call is logged first.
+            async fn new(tag: &str, script: &str) -> Self {
+                let turn = crate::tailscale::TEST_CLI_TURN.lock().await;
+                let (state, dir) = temp_state(tag);
+                std::fs::create_dir_all(&dir).unwrap();
+                let bin = dir.join("tailscale");
+                std::fs::write(&bin, format!("#!/bin/sh\nD='{}'\necho \"$*\" >> \"$D/calls\"\n{script}\n", dir.display())).unwrap();
+                std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+                *crate::tailscale::TEST_CLI.lock() = Some(bin.to_string_lossy().into_owned());
+                Cli { dir, state, _turn: turn }
+            }
+
+            fn read(&self, file: &str) -> Vec<String> {
+                std::fs::read_to_string(self.dir.join(file)).unwrap_or_default().lines().map(str::to_string).collect()
+            }
+
+            async fn wait_for(&self, what: &str, done: impl Fn() -> bool) {
+                let until = std::time::Instant::now() + PATIENCE;
+                while !done() {
+                    assert!(std::time::Instant::now() < until, "waited too long: {what}");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+        }
+
+        impl Drop for Cli {
+            fn drop(&mut self) {
+                *crate::tailscale::TEST_CLI.lock() = None;
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        fn call(id: usize, tool: &str, args: Value) -> String {
+            json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": {"name": tool, "arguments": args}}).to_string() + "\n"
+        }
+
+        async fn run_all(state: &McpState, input: String) -> Vec<Value> {
+            let mut out: Vec<u8> = Vec::new();
+            tokio::time::timeout(PATIENCE, run_stdio(state, tokio::io::BufReader::new(input.as_bytes()), &mut out)).await.expect("finishes").unwrap();
+            String::from_utf8(out).unwrap().lines().map(|l| serde_json::from_str(l).expect("a whole JSON line")).collect()
+        }
+
+        #[tokio::test]
+        async fn connecting_with_an_exit_node_never_gives_up_a_flag() {
+            let cli = Cli::new("connect", r#"case "$*" in up\ *) echo 'requires mentioning all non-default flags' >&2; exit 1;; *exit-node=gone) echo 'no such node' >&2; exit 1;; esac"#).await;
+            let r = call_tool(&cli.state, "connect", &json!({"exit_node": "nas"})).await.unwrap();
+            assert!(r["content"][0]["text"].as_str().unwrap().contains("nas"));
+            assert_eq!(cli.read("calls"), ["up", "set --exit-node=nas"]);
+            // The second step fails: say what did and did not happen.
+            let e = call_tool(&cli.state, "connect", &json!({"exit_node": "gone"})).await.unwrap_err();
+            assert!(e.contains("is connected") && e.contains("NOT changed") && e.contains("no such node"), "{e}");
+            // A bad value is refused before anything is changed.
+            let before = cli.read("calls").len();
+            assert!(call_tool(&cli.state, "connect", &json!({"exit_node": "--reset"})).await.is_err());
+            assert!(call_tool(&cli.state, "connect", &json!({"exit_node": 5})).await.is_err());
+            assert_eq!(cli.read("calls").len(), before);
+            call_tool(&cli.state, "connect", &json!({})).await.unwrap();
+            assert_eq!(cli.read("calls").last().unwrap(), "up");
+        }
+
+        #[tokio::test]
+        async fn the_plain_api_follows_the_controls_and_is_recorded() {
+            let cli = Cli::new("api", r#"echo '{"BackendState":"Running","Peer":{"k":{"ID":"a","PublicKey":"k","HostName":"nas","DNSName":"nas.t.ts.net.","OS":"linux"}}}'"#).await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(axum::serve(listener, build_router(cli.state.clone())).into_future());
+            let get = |path: &str| format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}", cli.state.token());
+            let body = |r: &str| serde_json::from_str::<Value>(r.split_once("\r\n\r\n").unwrap().1).unwrap();
+            let r = raw_request(addr, &get("/api/status"), "").await;
+            assert!(r.starts_with("HTTP/1.1 200"), "{r}");
+            assert_eq!((&body(&r)["success"], &body(&r)["status"]["BackendState"]), (&json!(true), &json!("Running")));
+            let r = raw_request(addr, &get("/api/peers"), "").await;
+            assert_eq!(body(&r)["peers"]["k"]["HostName"], "nas", "{r}");
+
+            cli.state.controls().set(agent_controls::AgentControls { disabled_tools: ["get_status".to_string(), "list_peers".to_string()].into(), ..Default::default() }).unwrap();
+            for path in ["/api/status", "/api/peers"] {
+                let r = raw_request(addr, &get(path), "").await;
+                assert!(r.starts_with("HTTP/1.1 403") && r.contains("switched off") && !r.contains("nas"), "{r}");
+            }
+            let outcomes: Vec<_> = cli.state.activity().recent(10).into_iter().map(|e| (e.tool, e.outcome == agent_activity::Outcome::Blocked)).collect();
+            assert_eq!(outcomes, [("list_peers".to_string(), true), ("get_status".to_string(), true), ("list_peers".to_string(), false), ("get_status".to_string(), false)]);
+        }
+
+        #[tokio::test]
+        async fn a_change_finishes_and_is_recorded_when_the_client_hangs_up() {
+            let cli = Cli::new("hangup", r#"touch "$D/started"; while [ ! -e "$D/go" ]; do sleep 0.02; done; touch "$D/done""#).await;
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            tokio::spawn(axum::serve(listener, build_router(cli.state.clone())).into_future());
+            let body = call(1, "disconnect", json!({}));
+            let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let head = format!("POST /mcp HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nAuthorization: Bearer {}\r\nContent-Length: {}\r\n\r\n", cli.state.token(), body.len());
+            stream.write_all((head + &body).as_bytes()).await.unwrap();
+            cli.wait_for("the tool starts", || cli.dir.join("started").exists()).await;
+            drop(stream);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            std::fs::write(cli.dir.join("go"), "").unwrap();
+            cli.wait_for("the call is recorded", || cli.state.activity().recent(1).iter().any(|e| e.tool == "disconnect" && e.outcome == agent_activity::Outcome::Ok)).await;
+            assert!(cli.dir.join("done").exists());
+        }
+
+        #[tokio::test]
+        async fn a_slow_tool_does_not_hold_up_the_stdio_server() {
+            let cli = Cli::new("slow", r#"case "$1" in ping|down) while [ ! -e "$D/go" ]; do sleep 0.02; done;; esac; echo '{}'"#).await;
+            let (mut input, theirs) = tokio::io::duplex(4096);
+            let (out, output) = tokio::io::duplex(4096);
+            let state = cli.state.clone();
+            let server = tokio::spawn(async move { run_stdio(&state, tokio::io::BufReader::new(theirs), out).await });
+            let mut replies = tokio::io::BufReader::new(output).lines();
+            let slow = call(1, "ping", json!({"target": "nas"})) + &call(2, "disconnect", json!({}));
+            let quick = json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}).to_string() + "\n" + &call(4, "whois", json!({"target": "nas"}));
+            input.write_all((slow + &quick).as_bytes()).await.unwrap();
+            let mut next = async || serde_json::from_str::<Value>(&tokio::time::timeout(PATIENCE, replies.next_line()).await.expect("a reply").unwrap().unwrap()).unwrap()["id"].as_u64().unwrap();
+            assert_eq!((next().await, next().await), (3, 4));
+            // The input ends while two calls are still running: both are answered before the server stops.
+            drop(input);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!server.is_finished());
+            std::fs::write(cli.dir.join("go"), "").unwrap();
+            let mut last = [next().await, next().await];
+            last.sort();
+            assert_eq!(last, [1, 2]);
+            tokio::time::timeout(PATIENCE, server).await.unwrap().unwrap().unwrap();
+        }
+
+        #[tokio::test]
+        async fn changes_run_one_at_a_time_in_order() {
+            let cli = Cli::new("turns", r#"echo "start $2" >> "$D/log"; sleep 0.05; echo "end $2" >> "$D/log""#).await;
+            let input: String = (0..5).map(|i| call(i, "set_exit_node", json!({"exit_node": format!("n{i}")}))).collect();
+            assert_eq!(run_all(&cli.state, input).await.len(), 5);
+            let expected: Vec<String> = (0..5).flat_map(|i| [format!("start --exit-node=n{i}"), format!("end --exit-node=n{i}")]).collect();
+            assert_eq!(cli.read("log"), expected);
+
+            // Two HTTP clients take turns as well.
+            std::fs::remove_file(cli.dir.join("log")).unwrap();
+            let one = |n: &str| rpc("tools/call", json!({"name": "set_exit_node", "arguments": {"exit_node": n}}));
+            tokio::join!(dispatch(&cli.state, one("a")), dispatch(&cli.state, one("b")));
+            let log = cli.read("log");
+            assert_eq!(log.len(), 4);
+            assert!(log[0].starts_with("start") && log[1].starts_with("end") && log[2].starts_with("start"), "{log:?}");
+        }
+
+        #[tokio::test]
+        async fn a_waiting_change_is_refused_when_the_person_switches_to_read_only() {
+            let cli = Cli::new("changed-mind", "").await;
+            let turn = cli.state.changes.clone().lock_owned().await;
+            let state = cli.state.clone();
+            let waiting = tokio::spawn(async move { dispatch(&state, rpc("tools/call", json!({"name": "disconnect"}))).await.unwrap().result.unwrap() });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cli.state.controls().set(agent_controls::AgentControls { read_only: true, ..Default::default() }).unwrap();
+            drop(turn);
+            assert!(waiting.await.unwrap()["content"][0]["text"].as_str().unwrap().contains("Read-only mode"));
+            assert!(cli.read("calls").is_empty());
+        }
+
+        #[tokio::test]
+        async fn only_so_many_requests_run_at_once() {
+            let cli = Cli::new("bound", r#"touch "$D/run.$$"; ls "$D" | grep -c '^run\.' >> "$D/counts"; sleep 0.1; rm "$D/run.$$"; echo '{}'"#).await;
+            let total = MAX_IN_FLIGHT * 2 + 3;
+            let input: String = (0..total).map(|i| call(i, "whois", json!({"target": "nas"}))).collect();
+            let mut ids: Vec<u64> = run_all(&cli.state, input).await.iter().map(|r| r["id"].as_u64().unwrap()).collect();
+            ids.sort();
+            assert_eq!(ids, (0..total as u64).collect::<Vec<_>>(), "every request gets one reply");
+            let most = cli.read("counts").iter().map(|n| n.parse::<usize>().unwrap()).max().unwrap();
+            assert!((2..=MAX_IN_FLIGHT).contains(&most), "{most}");
+        }
     }
 }

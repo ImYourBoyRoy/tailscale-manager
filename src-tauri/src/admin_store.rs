@@ -140,7 +140,8 @@ impl AdminFiles {
         let _g = self.lock.lock();
         let dir = self.backup_dir();
         create_private_dir(&dir).map_err(|e| format!("Could not create the policy backup folder: {e}"))?;
-        let path = dir.join(backup_file_name(account_key, at));
+        let name = backup_file_name(account_key, at);
+        let path = dir.join(&name);
         write_private_file(&path, text).map_err(|e| format!("Could not write the policy backup: {e}"))?;
         // Read back so a short write cannot pass for a backup.
         match std::fs::read_to_string(&path) {
@@ -150,7 +151,7 @@ impl AdminFiles {
         let names: Vec<String> = std::fs::read_dir(&dir)
             .map(|rd| rd.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
             .unwrap_or_default();
-        for old in backups_to_prune(account_key, &names, BACKUPS_KEPT) {
+        for old in backups_to_prune(account_key, &names, BACKUPS_KEPT, &name) {
             let _ = std::fs::remove_file(dir.join(old));
         }
         Ok(path)
