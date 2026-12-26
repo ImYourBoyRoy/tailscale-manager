@@ -86,6 +86,12 @@ design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   afterwards ("Make private" reports loudly if the entry is still public). This relies on the
   tailnet's own gates (HTTPS certificates, the `funnel` node attribute) for authorisation; the app
   cannot grant them.
+- **A shared folder giving away more than intended.** Taildrive serves files with the permissions of the user
+  who shared the folder. The app never creates shares as administrator, refuses a whole disk or the folder that
+  holds everyone's home folders, and refuses a name already in use. Who may open a share is decided by the
+  grants in your tailnet policy. Agents can list shares, not change them.
+- **Leaking a certificate's private key.** `tailscale cert` writes the key straight to the folder you name; it
+  never enters the app, the debug log or the agent interface.
 - **An agent sending files off the computer.** `send_file` (Taildrop to a device on your tailnet) is hidden and
   refused until you switch it on. It resolves links first, then accepts only a regular file inside your home
   folder with no hidden or app-data folder in its path (where keys, tokens and browser profiles live), up to

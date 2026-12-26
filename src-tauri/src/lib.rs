@@ -17,6 +17,7 @@ mod agent_schema;
 mod agent_tools;
 mod app_update;
 mod bugreport;
+mod certs;
 mod cli;
 mod clipboard;
 mod commands;
@@ -27,6 +28,7 @@ mod diagnostics;
 mod dns;
 #[cfg(test)]
 mod docs_check;
+mod drive;
 mod events;
 mod favorites;
 #[cfg(test)]
@@ -35,6 +37,7 @@ mod insights;
 mod localapi;
 mod mcp_guide;
 mod mcp_server;
+mod metrics;
 mod monitor;
 mod operator;
 mod serve;
@@ -200,6 +203,13 @@ pub fn run() {
             commands::serve_remove,
             commands::serve_reset,
             commands::serve_set_funnel,
+            commands::get_client_metrics,
+            commands::drive_get,
+            commands::drive_share,
+            commands::drive_rename,
+            commands::drive_unshare,
+            commands::cert_get,
+            commands::cert_save,
         ])
         .setup(|app| {
             let handle = app.handle();

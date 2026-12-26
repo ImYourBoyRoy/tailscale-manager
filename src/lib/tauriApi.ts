@@ -8,6 +8,10 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen, type UnlistenFn } from '@tauri-apps/api/event';
 import type {
+  CertView,
+  ClientMetrics,
+  DriveView,
+  SavedCert,
   AccountSnapshot,
   AgentActivityEntry,
   AgentControls,
@@ -498,6 +502,47 @@ export async function serveReset(): Promise<ServeView> {
 export async function serveSetFunnel(entry: ServeEntryRef, enable: boolean, confirmUrl: string | null): Promise<ServeView> {
   if (isTauri()) return invoke<ServeView>('serve_set_funnel', { entry, enable, confirmUrl });
   return (await mock()).mockServeSetFunnel(entry, enable, confirmUrl);
+}
+
+// ----- Traffic, shared folders and certificates. Rust validates; these only forward. -----
+
+/** Traffic counters since the Tailscale service started. */
+export async function fetchClientMetrics(): Promise<ClientMetrics> {
+  if (isTauri()) return invoke<ClientMetrics>('get_client_metrics');
+  return (await mock()).mockClientMetrics();
+}
+
+/** Folders this device shares, or why it cannot share any. */
+export async function driveGet(): Promise<DriveView> {
+  if (isTauri()) return invoke<DriveView>('drive_get');
+  return (await mock()).mockDriveGet();
+}
+
+export async function driveShare(name: string, path: string): Promise<DriveView> {
+  if (isTauri()) return invoke<DriveView>('drive_share', { name, path });
+  return (await mock()).mockDriveShare(name, path);
+}
+
+export async function driveRename(oldName: string, newName: string): Promise<DriveView> {
+  if (isTauri()) return invoke<DriveView>('drive_rename', { oldName, newName });
+  return (await mock()).mockDriveRename(oldName, newName);
+}
+
+export async function driveUnshare(name: string): Promise<DriveView> {
+  if (isTauri()) return invoke<DriveView>('drive_unshare', { name });
+  return (await mock()).mockDriveUnshare(name);
+}
+
+/** Names this device can get an HTTPS certificate for. */
+export async function certGet(): Promise<CertView> {
+  if (isTauri()) return invoke<CertView>('cert_get');
+  return (await mock()).mockCertGet();
+}
+
+/** Tailscale writes the certificate and private key into `folder`; only the paths come back. */
+export async function certSave(domain: string, folder: string): Promise<SavedCert> {
+  if (isTauri()) return invoke<SavedCert>('cert_save', { domain, folder });
+  return (await mock()).mockCertSave(domain, folder);
 }
 
 // ---- Admin layer: Rust decides (capabilities, refusals, scopes); these wrappers only forward. ----

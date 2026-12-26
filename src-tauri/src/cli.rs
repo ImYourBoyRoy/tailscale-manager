@@ -4,6 +4,7 @@
 
 use crate::debug_logger::DebugLogger;
 use crate::diagnostics::{self, CheckState, Diagnostics};
+use crate::metrics::Metrics;
 use crate::insights::{self, PathKind, StatusBundle};
 use crate::tailscale::{PingResult, TailscaleCli};
 use serde::Serialize;
@@ -22,12 +23,13 @@ Commands:
   devices           Every device: address, connection path, key expiry
   ping <device>     Latency, and whether the path is direct or relayed
   accounts          Accounts signed in on this device
+  traffic           How much went directly or through a relay
   doctor            Check the Tailscale setup and say how to fix problems
   mcp               Run the MCP server on stdin/stdout (same as --mcp-stdio)
   help              Show this text
 
 Options:
-  --json            Machine-readable output (status, devices, ping, accounts, doctor)
+  --json            Machine-readable output (every command except mcp and help)
   --online          Only devices that are online (devices)
   --minimized       Start in the tray, if 'Start in the tray' is on
   -h, --help        Show this text
@@ -47,6 +49,7 @@ pub enum Command {
     Devices { json: bool, online: bool },
     Ping { target: String, json: bool },
     Accounts { json: bool },
+    Traffic { json: bool },
     Doctor { json: bool },
 }
 
@@ -79,6 +82,7 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
         ("status", _) => Command::Status { json },
         ("devices", _) => Command::Devices { json, online },
         ("accounts", _) => Command::Accounts { json },
+        ("traffic", _) => Command::Traffic { json },
         ("doctor", _) => Command::Doctor { json },
         ("mcp", _) => Command::McpStdio,
         ("help", _) => Command::Help,
@@ -242,6 +246,34 @@ fn ping_text(target: &str, p: &PingResult) -> String {
     }
 }
 
+fn bytes(n: u64) -> String {
+    let (mut v, mut unit) = (n as f64, 0);
+    while v >= 1024.0 && unit < 4 {
+        v /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 { format!("{n} B") } else { format!("{v:.1} {}", ["B", "KB", "MB", "GB", "TB"][unit]) }
+}
+
+fn traffic_text(m: &Metrics) -> String {
+    if m.paths.is_empty() {
+        return "No traffic since the Tailscale service started.\n".to_string();
+    }
+    let mut rows = vec![row(&["PATH", "RECEIVED", "SENT", "SHARE"])];
+    rows.extend(m.paths.iter().map(|p| vec![clean(&p.label), bytes(p.rx_bytes), bytes(p.tx_bytes), format!("{} %", p.percent)]));
+    let mut out = table(&rows);
+    for d in m.dropped.iter().filter(|d| !d.harmless) {
+        out.push_str(&format!("\n{} packets dropped ({}, {})", d.packets, if d.direction == "in" { "incoming" } else { "outgoing" }, clean(&d.reason)));
+    }
+    out.push_str(if out.ends_with('\n') { "" } else { "\n" });
+    out + "\nCounted since the Tailscale service started.\n"
+}
+
+/// Tailscale words an unknown name as a failed DNS lookup; say what it means.
+fn ping_error(target: &str, e: String) -> String {
+    if e.contains("error looking up IP") || e.contains("no such host") { format!("No device called '{target}' was found. 'tailscale-manager devices' lists them.") } else { e }
+}
+
 fn doctor_text(d: &Diagnostics) -> String {
     let mut out = String::new();
     for c in &d.checks {
@@ -289,7 +321,7 @@ async fn execute(command: Command) -> Done {
             Ok((if json { json_text(&list) } else { devices_text(&list) }, 0))
         }
         Command::Ping { target, json } => {
-            let p = TailscaleCli::ping_peer(&target, None, &logger).await?;
+            let p = TailscaleCli::ping_peer(&target, None, &logger).await.map_err(|e| ping_error(&target, e))?;
             let code = i32::from(p.latency_ms.is_none());
             Ok((if json { json_text(&p) } else { ping_text(&target, &p) }, code))
         }
@@ -301,6 +333,10 @@ async fn execute(command: Command) -> Done {
             let mut rows = vec![row(&["", "ACCOUNT", "TAILNET", "ID"])];
             rows.extend(list.iter().map(|p| vec![if p.selected { "*" } else { "" }.to_string(), clean(&p.account), clean(&p.tailnet), clean(&p.id)]));
             Ok((if list.is_empty() { "No accounts are signed in.\n".to_string() } else { table(&rows) }, 0))
+        }
+        Command::Traffic { json } => {
+            let m = crate::metrics::read(None, &logger).await?;
+            Ok((if json { json_text(&m) } else { traffic_text(&m) }, 0))
         }
         Command::Doctor { json } => {
             let d = diagnostics::run_headless(&logger).await;
@@ -405,7 +441,7 @@ mod tests {
 
     #[test]
     fn help_names_every_command() {
-        for c in ["status", "devices", "ping", "accounts", "doctor", "mcp", "help"] {
+        for c in ["status", "devices", "ping", "accounts", "traffic", "doctor", "mcp", "help"] {
             assert!(HELP.contains(&format!("\n  {c}")), "{c}");
             assert!(p(&format!("{c}{}", if c == "ping" { " x" } else { "" })).is_ok(), "{c}");
         }
@@ -437,6 +473,21 @@ mod tests {
     #[test]
     fn a_device_name_cannot_steer_the_terminal() {
         assert_eq!(clean("evil\u{1b}[2Jbox\r\n"), "evil[2Jbox");
+    }
+
+    #[test]
+    fn traffic_reads_as_a_table_and_only_real_drops_are_named() {
+        let t = traffic_text(&crate::metrics::parse(crate::metrics::tests::SAMPLE));
+        assert!(t.contains("Direct (IPv4)") && t.contains("99.9 %") && t.contains("105 packets dropped (outgoing, error)"), "{t}");
+        assert!(!t.contains("multicast"), "{t}");
+        assert!(traffic_text(&Metrics::default()).starts_with("No traffic"));
+        assert_eq!((bytes(12), bytes(4_476_700)), ("12 B".to_string(), "4.3 MB".to_string()));
+    }
+
+    #[test]
+    fn an_unknown_device_is_named_plainly() {
+        assert!(ping_error("nsa", "error looking up IP of \"nsa\": lookup nsa: server misbehaving".into()).starts_with("No device called 'nsa'"));
+        assert_eq!(ping_error("nas", "x".into()), "x");
     }
 
     #[test]

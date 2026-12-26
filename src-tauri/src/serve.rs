@@ -1229,6 +1229,7 @@ save(s)
 
     #[tokio::test]
     async fn add_remove_funnel_and_reset_flow_against_a_stand_in_cli() {
+        let _turn = crate::tailscale::TEST_CLI_TURN.lock().await;
         let dir = install_shim();
         let logger = DebugLogger::new(50);
         let req = |j: Value| serde_json::from_value::<AddRequest>(j).unwrap();

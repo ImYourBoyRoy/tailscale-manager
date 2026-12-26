@@ -260,19 +260,26 @@ pub fn is_read_only(args: &[&str]) -> bool {
         Some("lock" | "serve" | "funnel") => args.get(1) == Some(&"status"),
         Some("dns") => matches!(args.get(1), Some(&("status" | "query"))),
         Some("switch") => args.contains(&"--list"),
+        Some("metrics") => args.get(1) == Some(&"print"),
+        Some("drive") => args.get(1) == Some(&"list"),
         _ => false,
     }
 }
 
 /// Serve and Funnel changes never go through the elevation fallback: a missing operator permission
 /// is reported with the fix instead of raising a password prompt for a command that can publish services.
+/// The same goes for shared folders and certificates: run as administrator they would act as root (a folder shared
+/// with root's file access, a key file the user cannot read).
 pub fn never_elevates(args: &[&str]) -> bool {
-    matches!(args.first().copied(), Some("serve" | "funnel"))
+    matches!(args.first().copied(), Some("serve" | "funnel" | "drive" | "cert"))
 }
 
 /// A stand-in `tailscale` for tests (a script in a temp directory). Tests only.
 #[cfg(test)]
 pub(crate) static TEST_CLI: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
+/// Held for a whole test that installs a stand-in, so two of them never swap each other's.
+#[cfg(all(test, unix))]
+pub(crate) static TEST_CLI_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A wedged CLI must not stall the poller forever.
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
@@ -583,7 +590,7 @@ impl TailscaleCli {
             );
         }
 
-        let limit = if args.first() == Some(&"file") { CLI_TIMEOUT_FILES } else { CLI_TIMEOUT };
+        let limit = if matches!(args.first(), Some(&("file" | "cert"))) { CLI_TIMEOUT_FILES } else { CLI_TIMEOUT };
         let output_res = match tokio::time::timeout(
             limit,
             new_command(&bin_path).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).output(),

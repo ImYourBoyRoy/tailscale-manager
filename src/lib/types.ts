@@ -683,3 +683,41 @@ export interface AuthKeyCreated {
   id: string;
   expires: string | null;
 }
+
+// ----- Traffic, shared folders and certificates (metrics.rs, drive.rs, certs.rs) -----
+
+export interface ClientMetrics {
+  rx_bytes: number;
+  tx_bytes: number;
+  direct_percent: number | null;
+  paths: { path: string; label: string; relayed: boolean; rx_bytes: number; tx_bytes: number; percent: number }[];
+  dropped: { direction: 'in' | 'out'; reason: string; packets: number; harmless: boolean }[];
+  health_warnings: number;
+  advertised_routes: number;
+  approved_routes: number;
+}
+
+export interface DriveShare {
+  name: string;
+  path: string;
+  run_as: string | null;
+}
+
+export interface DriveView {
+  availability: 'ready' | 'not_allowed' | 'in_tailscale_app' | 'too_old' | 'not_connected';
+  shares: DriveShare[];
+  can_open: boolean;
+  address: string;
+  policy_example: string;
+  notice: string | null;
+}
+
+export interface CertView {
+  domains: string[];
+  connected: boolean;
+}
+
+export interface SavedCert {
+  cert_file: string;
+  key_file: string;
+}

@@ -799,6 +799,45 @@ pub async fn serve_set_funnel(entry: crate::serve::EntryRef, enable: bool, confi
     crate::serve::set_funnel(&entry, enable, confirm_url.as_deref(), Some(&app), &state.logger).await
 }
 
+/// Traffic counters of the Tailscale client: direct, relayed, dropped (metrics.rs).
+#[tauri::command]
+pub async fn get_client_metrics(app: AppHandle, state: State<'_, AppState>) -> Res<crate::metrics::Metrics> {
+    crate::metrics::read(Some(&app), &state.logger).await
+}
+
+/// Folders this device shares with the tailnet, or why it cannot (drive.rs).
+#[tauri::command]
+pub async fn drive_get(app: AppHandle, state: State<'_, AppState>) -> Res<crate::drive::DriveView> {
+    crate::drive::view(Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn drive_share(name: String, path: String, app: AppHandle, state: State<'_, AppState>) -> Res<crate::drive::DriveView> {
+    crate::drive::share(&name, &path, Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn drive_rename(old_name: String, new_name: String, app: AppHandle, state: State<'_, AppState>) -> Res<crate::drive::DriveView> {
+    crate::drive::rename(&old_name, &new_name, Some(&app), &state.logger).await
+}
+
+#[tauri::command]
+pub async fn drive_unshare(name: String, app: AppHandle, state: State<'_, AppState>) -> Res<crate::drive::DriveView> {
+    crate::drive::unshare(&name, Some(&app), &state.logger).await
+}
+
+/// The names this device can get an HTTPS certificate for (certs.rs).
+#[tauri::command]
+pub async fn cert_get(app: AppHandle, state: State<'_, AppState>) -> Res<crate::certs::CertView> {
+    crate::certs::view(Some(&app), &state.logger).await
+}
+
+/// Has Tailscale write the certificate and its private key into a folder. Returns the paths, never the contents.
+#[tauri::command]
+pub async fn cert_save(domain: String, folder: String, app: AppHandle, state: State<'_, AppState>) -> Res<crate::certs::SavedCert> {
+    crate::certs::save(&domain, &folder, Some(&app), &state.logger).await
+}
+
 // ---------------------------------------------------------------------------
 // Admin layer: managing a tailnet through the Tailscale API (see admin.rs). The admin credential is a
 // separate, write-capable secret that lives in the OS keychain only. Everything here is the app
