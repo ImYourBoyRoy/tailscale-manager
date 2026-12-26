@@ -29,6 +29,8 @@ tauri-plugin-single-instance = "^2.5.5"
 tauri-plugin-notification = "^2.8.1"
 tauri-plugin-autostart = "^2.7.0"
 tauri-plugin-window-state = "^2.5.1"
+# File and folder choosers, called from Rust only (commands.rs).
+tauri-plugin-dialog = "^2.9.0"
 # Control-plane API client (src/tsapi.rs). rustls only: no OpenSSL / native-tls anywhere in the tree.
 reqwest = { version = "^0.13.5", default-features = false, features = ["json", "form", "rustls", "system-proxy"] }
 # OS keychain access (src/credentials.rs): keyring-core plus one native store per platform.
@@ -42,7 +44,7 @@ windows-native-keyring-store = "^1.1.0"
 
 # Linux and the BSDs: pure-Rust Secret Service client (zbus). No libdbus / libsecret / OpenSSL.
 [target.'cfg(all(unix, not(any(target_os = "macos", target_os = "ios", target_os = "android"))))'.dependencies]
-zbus-secret-service-keyring-store = { version = "^1.0.1", features = ["rt-async-io-crypto-rust"] }
+zbus-secret-service-keyring-store = { version = "^2.0.0", features = ["crypto-rust"] }
 
 # Signed in-app updates (src/app_update.rs); desktop only.
 [target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]

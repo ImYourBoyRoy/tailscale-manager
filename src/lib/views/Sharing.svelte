@@ -2,9 +2,11 @@
      Share local services over Tailscale. Rust (serve.rs) validates every input, builds the commands and
      decides what is allowed; this page lists, collects input and asks for confirmation. -->
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { untrack } from 'svelte';
   import { Ellipsis, Globe, Lock, Plus, RefreshCw, Trash2, TriangleAlert } from '@lucide/svelte';
   import { toasts } from '../state/toast.svelte';
+  import { tailnet } from '../state/app.svelte';
+  import { latest } from '../latest';
   import { errorMessage, serveAdd, serveGet, serveRemove, serveReset, serveSetFunnel } from '../tauriApi';
   import type { BackendScheme, ServeAddRequest, ServeEntry, ServeEntryRef, ServeMode, ServeView } from '../types';
   import CertCard from '../ui/CertCard.svelte';
@@ -33,19 +35,28 @@
   const publicEntries = $derived(entries.filter((e) => e.public));
   const removable = $derived(entries.filter((e) => e.removable));
 
+  const begin = latest();
   async function load() {
+    const current = begin();
     loading = true;
     try {
-      view = await serveGet();
+      const read = await serveGet();
+      if (!current()) return;
+      view = read;
       loadError = '';
     } catch (e) {
+      if (!current()) return;
       view = null;
       loadError = errorMessage(e);
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
-  onMount(load);
+  // Read again when another account is connected, or Tailscale connects or disconnects.
+  $effect(() => {
+    void tailnet.connection;
+    untrack(() => void load());
+  });
 
   /** Runs one operation that returns the refreshed list; errors are shown where the user is looking. */
   async function run(op: () => Promise<ServeView>, onError: (message: string) => void = (m) => toasts.error(m)): Promise<boolean> {
@@ -106,8 +117,10 @@
   const stop = (e: ServeEntry) => run(() => serveRemove(refOf(e)));
 
   let resetOpen = $state(false);
+  let resetError = $state('');
   async function confirmReset() {
-    if (await run(() => serveReset())) resetOpen = false;
+    resetError = '';
+    if (await run(() => serveReset(), (m) => (resetError = m))) resetOpen = false;
   }
 
   // ----- Funnel (public internet) -----
@@ -123,10 +136,11 @@
   }
 
   async function confirmFunnel() {
-    if (!funnelTarget || !ack) return;
+    const target = funnelTarget;
+    if (!target || !ack) return;
     // Rust only accepts this when the URL equals the address it computes itself.
-    const ok = await run(() => serveSetFunnel(refOf(funnelTarget as ServeEntry), true, (funnelTarget as ServeEntry).url), (m) => (funnelError = m));
-    if (ok) funnelTarget = null;
+    const ok = await run(() => serveSetFunnel(refOf(target), true, target.url), (m) => (funnelError = m));
+    if (ok && funnelTarget === target) funnelTarget = null;
   }
 </script>
 
@@ -134,7 +148,7 @@
   <PageHeader title="Sharing" subtitle="Share services (Serve) and folders with your other devices, and optionally a service with the internet (Funnel).">
     {#snippet actions()}
       <button class="btn" onclick={load} disabled={loading || busy}><RefreshCw size={14} /> Refresh</button>
-      <button class="btn danger-outline" onclick={() => (resetOpen = true)} disabled={busy || removable.length === 0}><Trash2 size={14} /> Reset all…</button>
+      <button class="btn danger-outline" onclick={() => { resetError = ''; resetOpen = true; }} disabled={busy || removable.length === 0}><Trash2 size={14} /> Reset all…</button>
       <button class="btn primary" onclick={openAdd} disabled={busy || !!loadError}><Plus size={14} /> Share a service</button>
     {/snippet}
   </PageHeader>
@@ -290,7 +304,7 @@
 </Dialog>
 
 <!-- Reset -->
-<Dialog open={resetOpen} title="Stop sharing everything?" description="Removes every entry listed here, including any that are public. Your local services keep running; they just stop being shared." onclose={() => (resetOpen = false)}>
+<Dialog open={resetOpen} title="Stop sharing everything?" description="Removes every entry listed here, including any that are public. Your local services keep running; they just stop being shared." error={resetError} onclose={() => (resetOpen = false)}>
   <p class="muted">{removable.length} {removable.length === 1 ? 'entry' : 'entries'} will be removed. You can share them again afterwards.</p>
   {#snippet footer()}
     <button class="btn" onclick={() => (resetOpen = false)}>Cancel</button>

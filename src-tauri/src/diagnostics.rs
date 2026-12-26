@@ -10,6 +10,7 @@ use crate::debug_logger::DebugLogger;
 use crate::mcp_server::ListenStatus;
 use crate::tailscale::{TailscaleCli, new_command};
 use serde::Serialize;
+use std::time::Duration;
 use tauri::AppHandle;
 
 /// Features such as `tailscale switch --json` and `exit-node suggest` need a reasonably recent client.
@@ -272,9 +273,18 @@ pub fn without(mut d: Diagnostics, ids: &[&str]) -> Diagnostics {
     d
 }
 
+/// A program that hangs must not hang the setup check with it.
+const VERSION_TIMEOUT: Duration = Duration::from_secs(15);
+
+async fn output_within(cmd: &mut tokio::process::Command, limit: Duration) -> std::io::Result<std::process::Output> {
+    tokio::time::timeout(limit, cmd.kill_on_drop(true).output())
+        .await
+        .unwrap_or_else(|_| Err(std::io::Error::new(std::io::ErrorKind::TimedOut, format!("no answer within {} seconds", limit.as_secs()))))
+}
+
 pub async fn run(app: Option<&AppHandle>, logger: &DebugLogger, mcp: ListenStatus, keychain_error: Option<String>) -> Diagnostics {
     let cli_path = TailscaleCli::get_binary_path();
-    let version = match new_command(&cli_path).arg("version").output().await {
+    let version = match output_within(new_command(&cli_path).arg("version"), VERSION_TIMEOUT).await {
         Ok(out) if out.status.success() => Ok(String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").trim().to_string()),
         Ok(out) => Err(String::from_utf8_lossy(&out.stderr).trim().to_string()),
         Err(e) => Err(e.to_string()),
@@ -318,6 +328,14 @@ mod tests {
         assert_eq!(classify_status_error("Access denied: status access denied"), PermissionDenied);
         assert_eq!(classify_status_error("Failed to spawn '/usr/bin/tailscale': No such file or directory. Is Tailscale installed?"), CliMissing);
         assert_eq!(classify_status_error("something odd"), Other);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_hanging_client_does_not_hang_the_check() {
+        let e = output_within(new_command("sleep").arg("20"), Duration::from_millis(100)).await.unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        assert!(output_within(new_command("sh").args(["-c", "echo 1.2.3"]), Duration::from_secs(10)).await.unwrap().status.success());
     }
 
     #[test]

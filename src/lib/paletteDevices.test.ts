@@ -18,6 +18,7 @@ const labels = (peers: TailscalePeer[]) => deviceCommandSpecs(peers).map((s) => 
 describe('deviceCommandSpecs', () => {
   it('offers ping, copy, send and (for exit nodes) use-as-exit for an online device', () => {
     expect(labels([peer('nas', { ExitNodeOption: true })])).toEqual([
+      'Show details of nas',
       'Ping nas',
       'Copy IP of nas',
       'Copy name of nas',
@@ -27,11 +28,18 @@ describe('deviceCommandSpecs', () => {
   });
 
   it('leaves out what cannot work on an offline device', () => {
-    expect(labels([peer('old', { Online: false, ExitNodeOption: true })])).toEqual(['Copy IP of old', 'Copy name of old']);
+    expect(labels([peer('old', { Online: false, ExitNodeOption: true })])).toEqual(['Show details of old', 'Copy IP of old', 'Copy name of old']);
   });
 
   it('does not offer a file send to a device that cannot receive files', () => {
     expect(labels([peer('tv', { NoFileSharingReason: 'device is owned by another user' })])).not.toContain('Send file to tv');
+  });
+
+  it('offers an SSH session only where the device accepts one and is online', () => {
+    const l = (p: TailscalePeer) => deviceCommandSpecs([p], () => true).map((s) => s.label);
+    expect(l(peer('nas'))).toContain('Open SSH session with nas');
+    expect(l(peer('nas', { Online: false }))).not.toContain('Open SSH session with nas');
+    expect(labels([peer('nas')])).not.toContain('Open SSH session with nas');
   });
 
   it('does not offer to use the exit node that is already in use', () => {
@@ -39,7 +47,7 @@ describe('deviceCommandSpecs', () => {
   });
 
   it('skips address commands for a device without an address', () => {
-    expect(labels([peer('ghost', { TailscaleIPs: [] })])).toEqual(['Copy name of ghost']);
+    expect(labels([peer('ghost', { TailscaleIPs: [] })])).toEqual(['Show details of ghost', 'Copy name of ghost']);
   });
 
   it('lists online devices first, then by name, and gives ids that are unique', () => {

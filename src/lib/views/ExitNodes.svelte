@@ -7,11 +7,14 @@
   import { sorted } from '../collections';
   import { formatBytes, osLabel, shortName } from '../format';
   import type { TailscalePeer } from '../types';
+  import DeviceGlyph from '../ui/DeviceGlyph.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
   import Toggle from '../ui/Toggle.svelte';
 
   let pending = $state<string | null>(null);
-  let suggested = $state<TailscalePeer | null>(null);
+  let suggestedId = $state('');
+  // Looked up in the live list, so its online state is never the one from when the question was asked.
+  const suggested = $derived(tailnet.exitNodeOptions.find((p) => p.ID === suggestedId && !p.ExitNode));
   let suggesting = $state(false);
 
   /** Asks Tailscale for the best exit node and matches it to a device in the list. */
@@ -20,7 +23,7 @@
     try {
       const name = await suggestExitNode();
       const match = name ? options.find((p) => p.DNSName.replace(/\.$/, '') === name || p.HostName === name) : undefined;
-      suggested = match ?? null;
+      suggestedId = match?.ID ?? '';
       if (!match) toasts.info(name ? `Tailscale suggests ${name}, which isn't in your list.` : "Tailscale has no suggestion right now.");
     } catch (e) {
       toasts.error(errorMessage(e));
@@ -36,6 +39,7 @@
       (a, b) => Number(b.Online === true) - Number(a.Online === true) || a.HostName.localeCompare(b.HostName)
     )
   );
+  let savingLan = $state(false);
   const allowLan = $derived(tailnet.prefs?.ExitNodeAllowLANAccess ?? false);
 
   async function use(p: TailscalePeer | null) {
@@ -48,12 +52,15 @@
   }
 
   async function setLan(next: boolean) {
+    savingLan = true;
     try {
       await tailscaleSet({ exit_node_allow_lan_access: next });
       await tailnet.refreshPrefs();
       toasts.success(next ? 'Local network access allowed while using an exit node' : 'Local network access blocked while using an exit node');
     } catch (e) {
       toasts.error(errorMessage(e));
+    } finally {
+      savingLan = false;
     }
   }
 </script>
@@ -92,7 +99,7 @@
         <div class="title">Allow local network access</div>
         <div class="desc">Keep printers, NAS and other devices on your LAN reachable while an exit node is in use.</div>
       </div>
-      <Toggle checked={allowLan} label="Allow local network access" onchange={setLan} />
+      <Toggle checked={allowLan} label="Allow local network access" disabled={!tailnet.prefs || savingLan} onchange={setLan} />
     </div>
   </section>
 
@@ -114,12 +121,14 @@
             {#each options as p (p.ID)}
               <tr data-peer-id={p.ID}>
                 <td>
-                  <div class="cell-title">{p.HostName}</div>
-                  <div class="cell-sub">{osLabel(p.OS)} · {shortName(p.DNSName, p.HostName)}</div>
+                  <div class="row">
+                    <DeviceGlyph peer={p} tone={p.Online ? 'ok' : 'off'} />
+                    <div><div class="cell-title">{p.HostName}</div><div class="cell-sub">{osLabel(p.OS)}{shortName(p.DNSName, p.HostName) === p.HostName ? '' : `, ${shortName(p.DNSName, p.HostName)}`}</div></div>
+                  </div>
                 </td>
                 <td>{p.Location?.City ? `${p.Location.City}, ${p.Location.Country}` : p.Relay ? `Near DERP ${p.Relay.toUpperCase()}` : '–'}</td>
                 <td>
-                  <span class="row"><span class="dot {p.Online ? 'ok' : ''}"></span>{p.Online ? (peerPath(p) === 'direct' ? 'Online · direct' : 'Online') : 'Offline'}</span>
+                  {p.Online ? (peerPath(p) === 'direct' ? 'Online, direct' : 'Online') : 'Offline'}
                 </td>
                 <td class="num nowrap">{p.RxBytes || p.TxBytes ? `↓ ${formatBytes(p.RxBytes)}  ↑ ${formatBytes(p.TxBytes)}` : '–'}</td>
                 <td class="num">

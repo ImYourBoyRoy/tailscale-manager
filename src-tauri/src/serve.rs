@@ -539,6 +539,13 @@ fn same_path(a: &Option<String>, b: &Option<String>) -> bool {
     a.as_deref().unwrap_or("/") == b.as_deref().unwrap_or("/")
 }
 
+/// Whether two mount points cannot exist side by side: Tailscale treats `/docs` and `/docs/` as the same place and
+/// deletes the one when the other is added. Only for planning an add; a removal must name the exact entry.
+fn same_mount(a: &Option<String>, b: &Option<String>) -> bool {
+    let trim = |p: &Option<String>| p.as_deref().unwrap_or("/").trim_end_matches('/').to_string();
+    trim(a) == trim(b)
+}
+
 fn find<'a>(parsed: &'a Parsed, r: &ValidRef, foreground: bool) -> Option<&'a ServeEntry> {
     parsed.entries.iter().find(|e| e.foreground == foreground && e.mode == r.mode && e.port == r.port && same_path(&e.path, &r.path))
 }
@@ -559,11 +566,12 @@ pub fn plan_add(parsed: &Parsed, v: &ValidAdd, actor: Actor) -> Result<Option<St
             other.mode.word()
         ));
     }
-    let target = ValidRef { mode: v.mode, port: v.external_port, path: v.path.clone() };
-    if find(parsed, &target, true).is_some() {
+    // Every entry on the port has the same mode by now.
+    let taken = |foreground: bool| on_port.iter().find(|e| e.foreground == foreground && same_mount(&e.path, &v.path));
+    if taken(true).is_some() {
         return Err(format!("Port {} is in use by a running `tailscale serve` session. Stop that session first.", v.external_port));
     }
-    if let Some(existing) = find(parsed, &target, false) {
+    if let Some(existing) = taken(false) {
         if actor == Actor::Agent {
             return Err(format!("{} is already shared. Remove it first (serve_remove) if you want to point it somewhere else.", existing.url));
         }
@@ -1019,6 +1027,13 @@ mod tests {
         assert!(note.contains("/api"), "{note}");
         let err = plan(json!({"target_port": 1, "path": "/api"}), Actor::Agent).unwrap_err();
         assert!(err.contains("already shared"), "{err}");
+        // `/api/` would silently delete `/api` (and the other way round), so it counts as the same entry.
+        let err = plan(json!({"target_port": 1, "path": "/api/"}), Actor::Agent).unwrap_err();
+        assert!(err.contains("already shared"), "{err}");
+        assert!(plan(json!({"target_port": 1, "path": "/api/"}), Actor::User).unwrap().unwrap().contains("/api"));
+        assert_eq!(plan(json!({"target_port": 1, "path": "/api/v2"}), Actor::Agent).unwrap(), None);
+        let slashed = parsed(r#"{"TCP": {"443": {"HTTPS": true}}, "Web": {"laptop.tail1234.ts.net:443": {"Handlers": {"/docs/": {"Proxy": "http://127.0.0.1:3000"}}}}}"#);
+        assert!(plan_add(&slashed, &add_req(json!({"target_port": 1, "path": "/docs"})).validate().unwrap(), Actor::Agent).is_err());
         // A public port is off limits for everybody: anything added there would be public.
         let err = plan(json!({"target_port": 1, "external_port": 8443, "path": "/x"}), Actor::User).unwrap_err();
         assert!(err.contains("Funnel"), "{err}");

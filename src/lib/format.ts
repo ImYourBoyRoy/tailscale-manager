@@ -10,6 +10,9 @@ export function formatBytes(n: number | undefined | null): string {
   return `${v >= 100 || i === 0 ? v.toFixed(0) : v.toFixed(1)} ${UNITS[i]}`;
 }
 
+/** A traffic rate in bytes per second. */
+export const formatRate = (bytesPerSecond: number): string => `${formatBytes(Math.round(bytesPerSecond))}/s`;
+
 /** Tailscale uses 0001-01-01 for "never". */
 export function isUnset(iso: string | undefined | null): boolean {
   return !iso || iso.startsWith('0001-');

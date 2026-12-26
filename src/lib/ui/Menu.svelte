@@ -42,8 +42,13 @@
   function place() {
     if (!button) return;
     const r = button.getBoundingClientRect();
-    top = r.bottom + 6;
-    edge = align === 'end' ? Math.max(8, window.innerWidth - r.right) : Math.max(8, r.left);
+    const h = panel?.offsetHeight ?? 0;
+    const w = panel?.offsetWidth ?? 0;
+    // Below the trigger, or above it when there is no room; never outside the window.
+    const below = r.bottom + 4;
+    top = below + h > window.innerHeight - 8 ? Math.max(8, r.top - 4 - h) : below;
+    const wanted = align === 'end' ? window.innerWidth - r.right : r.left;
+    edge = Math.max(8, Math.min(wanted, window.innerWidth - w - 8));
   }
 
   async function show(focus: 'first' | 'last' = 'first') {
@@ -51,8 +56,9 @@
     place();
     open = true;
     await tick();
+    place(); // again, now that its size is known
     const list = items();
-    (focus === 'last' ? list[list.length - 1] : list[0])?.focus();
+    (focus === 'last' ? list[list.length - 1] : list[0])?.focus({ preventScroll: true });
   }
 
   function close(restoreFocus = true) {
@@ -74,7 +80,7 @@
     const i = list.indexOf(document.activeElement as HTMLElement);
     let next: number | null = null;
     if (e.key === 'ArrowDown') next = (i + 1) % list.length;
-    else if (e.key === 'ArrowUp') next = (i - 1 + list.length) % list.length;
+    else if (e.key === 'ArrowUp') next = i < 0 ? list.length - 1 : (i - 1 + list.length) % list.length;
     else if (e.key === 'Home') next = 0;
     else if (e.key === 'End') next = list.length - 1;
     else if (e.key === 'Tab') {
@@ -101,10 +107,16 @@
         close();
       }
     };
+    // The panel is fixed to the window: once the list under it scrolls it would point at the wrong row.
+    const onScroll = (e: Event) => {
+      if (!panel?.contains(e.target as Node)) close(false);
+    };
     window.addEventListener('pointerdown', onPointer, true);
     window.addEventListener('keydown', onEsc);
     window.addEventListener('resize', place);
+    window.addEventListener('scroll', onScroll, true);
     return () => {
+      window.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('pointerdown', onPointer, true);
       window.removeEventListener('keydown', onEsc);
       window.removeEventListener('resize', place);

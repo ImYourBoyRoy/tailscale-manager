@@ -296,10 +296,32 @@ export interface Insights {
   peers: Record<string, PeerInsight>;
 }
 
+/** Bytes per second (live.rs). */
+export interface Rate {
+  rx: number;
+  tx: number;
+}
+export interface Throughput extends Rate {
+  /** Keyed by the peer's ID; idle devices are left out. */
+  peers: Record<string, Rate>;
+}
+
+/** Something that happened on the tailnet since the app started (live.rs). Never stored on disk. */
+export interface HistoryEntry {
+  id: number;
+  at: number;
+  kind: 'connection' | 'device' | 'path' | 'exit' | 'account';
+  tone: 'ok' | 'warn' | 'muted';
+  text: string;
+  peer: string | null;
+}
+
 /** What the backend monitor publishes: raw status plus derived insights. */
 export interface StatusBundle {
   status: TailscaleStatus;
   insights: Insights;
+  /** Traffic right now, measured by the backend between two readings. */
+  live: Throughput;
   updated_at: number;
 }
 
@@ -666,6 +688,8 @@ export interface PendingPolicy {
 export interface ApplyResult {
   backup: string;
   new_etag: string | null;
+  /** The policy was applied, but tidying up afterwards failed. */
+  warning?: string;
 }
 
 export interface AuthKeyRequest {

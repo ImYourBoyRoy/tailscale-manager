@@ -58,6 +58,11 @@ describe('right-click menu', () => {
     expect(labels(buildMenu({ ...base, peer: peer(), favorite: true }, actions()))).toContain('Remove from favourites');
   });
 
+  it('offers SSH only for a device that accepts it', () => {
+    expect(labels(buildMenu({ ...base, peer: peer(), ssh: true }, actions()))).toContain('Open SSH in terminal');
+    expect(labels(buildMenu({ ...base, peer: peer() }, actions()))).not.toContain('Open SSH in terminal');
+  });
+
   it('an offline device cannot be pinged, sent a file or used as an exit node', () => {
     const l = labels(buildMenu({ ...base, peer: peer({ Online: false }) }, actions()));
     expect(l).not.toContain('Ping');

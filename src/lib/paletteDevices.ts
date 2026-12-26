@@ -7,7 +7,7 @@
 
 import type { TailscalePeer } from './types';
 
-export type DeviceAction = 'ping' | 'copy-ip' | 'copy-name' | 'send' | 'use-exit';
+export type DeviceAction = 'details' | 'ssh' | 'ping' | 'copy-ip' | 'copy-name' | 'send' | 'use-exit';
 
 export interface DeviceCommandSpec {
   id: string;
@@ -26,12 +26,14 @@ const byOnlineThenName = (a: TailscalePeer, b: TailscalePeer) => Number(b.Online
 export const deviceName = (p: TailscalePeer) => p.DNSName.replace(/\.$/, '') || p.HostName;
 
 /** Every per-device command that applies, devices online first, then by name. */
-export function deviceCommandSpecs(peers: readonly TailscalePeer[]): DeviceCommandSpec[] {
+export function deviceCommandSpecs(peers: readonly TailscalePeer[], offersSsh: (p: TailscalePeer) => boolean = () => false): DeviceCommandSpec[] {
   const out: DeviceCommandSpec[] = [];
   for (const peer of [...peers].sort(byOnlineThenName)) {
     const online = peer.Online === true;
     const hasIp = (peer.TailscaleIPs?.length ?? 0) > 0;
     const add = (action: DeviceAction, label: string, hint = 'Device') => out.push({ id: `dev:${peer.ID}:${action}`, label, hint, action, peer });
+    add('details', `Show details of ${peer.HostName}`);
+    if (online && offersSsh(peer)) add('ssh', `Open SSH session with ${peer.HostName}`, 'Terminal');
     if (online && hasIp) add('ping', `Ping ${peer.HostName}`);
     if (hasIp) add('copy-ip', `Copy IP of ${peer.HostName}`);
     add('copy-name', `Copy name of ${peer.HostName}`);

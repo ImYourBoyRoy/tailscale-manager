@@ -3,7 +3,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { CircleAlert, CircleCheck, CircleX, ExternalLink, Info, RefreshCw } from '@lucide/svelte';
-  import { errorMessage, openUrl, runDiagnostics } from '../tauriApi';
+  import { errorMessage, runDiagnostics } from '../tauriApi';
+  import { openLink } from '../links';
   import type { CheckState, Diagnostics } from '../types';
 
   interface Props {
@@ -55,7 +56,7 @@
             <div class="check-title">{c.title}</div>
             <div class="muted break-anywhere">{c.detail}</div>
             {#if c.fix}<div class="check-fix">{c.fix}</div>{/if}
-            {#if c.link}<button class="btn sm mt-8" onclick={() => openUrl(c.link as string)}><ExternalLink size={14} /> Open</button>{/if}
+            {#if c.link}<button class="btn sm mt-8" onclick={() => openLink(c.link as string)}><ExternalLink size={14} /> Open</button>{/if}
           </div>
         </li>
       {/each}

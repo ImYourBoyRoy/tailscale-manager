@@ -9,6 +9,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- **A new window.** Connection card with its switch, grouped navigation, a status bar with live traffic on every page, and redrawn light and dark themes with real depth. Appearance (System, Light, Dark) is also under Settings.
+- **A live map of your tailnet** on the Overview: every device, and whether it is reached directly, through a relay, or is idle or offline.
+- **Traffic right now**, in total and per device, with a chart of the last minutes.
+- **History**: devices coming and going, direct or relayed, exit node, connection and account changes since the app started. Kept in memory only.
+- **A details panel beside the device list** instead of a dialog, with a latency chart while you ping. Arrow keys move through the list, `Esc` closes the panel.
+- **Open SSH in a terminal** for devices running Tailscale SSH (row menu, details panel, command palette).
+- **File and folder choosers** for sending files, sharing folders and saving certificates. Files can be dropped on a device in the list.
+- **Copy the device list as CSV.**
+- **A notification when an agent proposes a policy change**, also when it came from a `--mcp-stdio` process.
 - **Right-click menus that belong to the app.** The web page menu (Reload, Back, Inspect) is gone. Right-clicking a device row offers Ping, Copy IP address, Copy name, Send file, Use as exit node and Add to or Remove from favourites; selected text offers Copy; a Sharing row offers Copy address; every page offers Refresh, the Connect/Disconnect and page-specific actions (Receive waiting files, Stop using exit node, Check for updates) and the command palette. Text fields keep their own Cut, Copy and Paste menu. In a development build, Shift + right-click still shows the web menu.
 - **Opening screen and notice.** The window paints an "Opening" screen in your theme the moment it loads, and a short "Opening Tailscale Manager" notification appears when you start the app by hand (not for the login item). The notice can be turned off under Notifications, Opening notice.
 - **Agent layer for the MCP server.** The `initialize` reply now carries instructions (the safe-use rules), and the server offers resources (`tailscale://guide`, `status`, `prefs`, `routes`, `serve`, `dns`) and five prompt workflows (diagnose connectivity, advertise a subnet route, use an exit node, share a local service, review a policy change) with validated arguments.
@@ -32,6 +41,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **The app could freeze** when the tray menu was used while the status was being updated.
+- **The tray no longer claims "Connected" when Tailscale cannot be reached**, and follows account changes at once.
+- **Connection notifications were missed or false** when Tailscale passed through "Starting"; leaving the tailnet is no longer reported as an exit node failure.
+- **Signing in waits long enough for a slow sign-in link** and says so when none comes, instead of opening a general web page.
+- **A password prompt appears only when a password helps**, and moving files never runs as administrator.
+- **Agents: `connect` with an exit node failed on devices with other changed settings.** It now connects first and then sets the exit node.
+- **Agents: `/api/status` and `/api/peers` ignored the agent controls**; both now follow them and are recorded.
+- **Agents: one slow tool no longer blocks a `--mcp-stdio` client**, changes run one at a time, and a change finishes and is recorded even when the client hangs up.
+- **The agent activity record could repeat what a caller sent** inside an error message; it now keeps a fixed category only.
+- **Sharing `/docs/` silently replaced `/docs`**; this now counts as the same entry.
+- **An applied policy is reported as applied** even if tidying up afterwards fails, and pruning old policy backups cannot touch those of an account with a similar name.
+- **A failed app update can be retried** without downloading it again.
+- **Pages could show another account's data** after switching account while something was loading.
+- **Sending a file: large files are no longer stopped after two minutes**, and a failed send says plainly that the device is offline, unreachable or unknown.
 - The Permissions card ("Control Tailscale without root") now shows **Granted** when your user is already the operator, instead of an always-available Grant button that did nothing visible. Granting reads the result back and says if it did not take effect. The card is hidden on macOS and Windows, where the permission does not exist.
 - **macOS: commands no longer open the Tailscale window.** The CLI inside `Tailscale.app` is told to act as the command line, and Homebrew is found when the app is opened from Finder.
 - **Windows: a refused or failed administrator command is reported as such.** It used to look successful.
@@ -47,7 +70,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Dependencies refreshed (Tauri 2.13, Svelte 5.63, Vite 8.4, Tokio 1.55).
+- Dependencies refreshed (Tauri 2.13, Svelte 5.63, Vite 8.4, Tokio 1.55), and the Linux keychain library moved to version 2. Saved credentials stay readable.
+- Status updates cost less: unchanged readings no longer redraw the window or rebuild the tray menu.
 
 ## [1.1.1] - 2026-12-09
 

@@ -269,9 +269,22 @@ pub fn is_read_only(args: &[&str]) -> bool {
 /// Serve and Funnel changes never go through the elevation fallback: a missing operator permission
 /// is reported with the fix instead of raising a password prompt for a command that can publish services.
 /// The same goes for shared folders and certificates: run as administrator they would act as root (a folder shared
-/// with root's file access, a key file the user cannot read).
+/// with root's file access, a key file the user cannot read, received files that belong to root).
 pub fn never_elevates(args: &[&str]) -> bool {
-    matches!(args.first().copied(), Some("serve" | "funnel" | "drive" | "cert"))
+    matches!(args.first().copied(), Some("serve" | "funnel" | "drive" | "cert" | "file"))
+}
+
+/// Whether a failed command is worth repeating as administrator: only when Tailscale refused it for lack of
+/// permission. The "service is not running" message also mentions `sudo`, but no password fixes that.
+fn should_elevate(args: &[&str], err: &str) -> bool {
+    let denied = ["Access denied", "write access denied", "profiles access denied", "checkprefs access denied"].iter().any(|m| err.contains(m));
+    denied && !is_read_only(args) && !never_elevates(args)
+}
+
+/// What the background poller runs every few seconds where there is no direct socket. Logging each success would
+/// bury everything else; failures are still logged.
+fn is_background_read(args: &[&str]) -> bool {
+    matches!(args, ["status", "--json"] | ["switch", "--list", "--json"] | ["debug", "localapi", "GET", "/localapi/v0/files/"])
 }
 
 /// A stand-in `tailscale` for tests (a script in a temp directory). Tests only.
@@ -283,7 +296,64 @@ pub(crate) static TEST_CLI_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::co
 
 /// A wedged CLI must not stall the poller forever.
 const CLI_TIMEOUT: Duration = Duration::from_secs(30);
-const CLI_TIMEOUT_FILES: Duration = Duration::from_secs(120);
+const CLI_TIMEOUT_CERT: Duration = Duration::from_secs(120);
+/// A large file over a home connection (or a full inbox copied to a slow disk) takes far longer than two minutes.
+/// An unreachable device ends by itself.
+const CLI_TIMEOUT_FILES: Duration = Duration::from_secs(60 * 60);
+
+fn time_limit(args: &[&str]) -> Duration {
+    match args {
+        ["file", ..] => CLI_TIMEOUT_FILES,
+        ["cert", ..] => CLI_TIMEOUT_CERT,
+        _ => CLI_TIMEOUT,
+    }
+}
+
+/// The client could not find a device by that name.
+pub fn is_unknown_device(e: &str) -> bool {
+    e.contains("error looking up IP") || e.contains("no such host")
+}
+
+/// How long `tailscale up|login` may take to print its sign-in link (it asks the control server first).
+const LOGIN_LINK_WAIT: Duration = Duration::from_secs(15);
+
+/// Moving files never asks for an administrator password (see `never_elevates`): say how to get the permission.
+fn file_permission_error(e: &str) -> Option<String> {
+    e.contains("Access denied").then(|| {
+        let fix = if cfg!(target_os = "linux") { "Open Accounts and choose Grant under Permissions, then try again." } else { "Run this app as the user who is signed in to Tailscale." };
+        format!("Tailscale does not let your user send or receive files. {fix}")
+    })
+}
+
+/// `tailscale file cp` draws progress with terminal codes and ends with bare HTTP errors: say what happened.
+fn send_error(target: &str, e: &str) -> String {
+    if let Some(why) = file_permission_error(e) {
+        return why;
+    }
+    if is_unknown_device(e) {
+        return format!("No device called '{target}' was found.");
+    }
+    if e.contains("502 Bad Gateway") {
+        let why = if e.contains("is reportedly offline") { "is offline" } else { "could not be reached" };
+        return format!("The device {why}, so the file was not sent. Try again when it is connected.");
+    }
+    // Drops `ESC [ ... letter` sequences and redrawn progress, keeping the last thing that was said.
+    let mut plain = String::new();
+    let mut chars = e.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' && chars.next_if_eq(&'[').is_some() {
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+        } else {
+            plain.push(c);
+        }
+    }
+    let last = plain.split(['\n', '\r']).map(str::trim).rfind(|l| !l.is_empty()).unwrap_or_default();
+    if last.is_empty() { format!("The file was not sent to '{target}'.") } else { last.to_string() }
+}
 
 /// What an AppImage's launcher sets so the app finds its bundled libraries. System tools started from the app
 /// must not inherit it: they would load the bundle's libraries (or Python modules) instead of their own.
@@ -577,8 +647,7 @@ impl TailscaleCli {
         let start = Instant::now();
         let bin_path = Self::get_binary_path();
         let cmd_str = format!("{} {}", bin_path, redact_args(args));
-        // The UI polls `status --json` every few seconds; logging each success would bury everything else.
-        let quiet = args == ["status", "--json"];
+        let quiet = is_background_read(args);
 
         if !quiet {
             logger.log(
@@ -590,7 +659,7 @@ impl TailscaleCli {
             );
         }
 
-        let limit = if matches!(args.first(), Some(&("file" | "cert"))) { CLI_TIMEOUT_FILES } else { CLI_TIMEOUT };
+        let limit = time_limit(args);
         let output_res = match tokio::time::timeout(
             limit,
             new_command(&bin_path).args(args).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true).output(),
@@ -636,7 +705,7 @@ impl TailscaleCli {
 
         // Fallback to OS-Dynamic elevation if permission is denied (never for read-only calls)
         if let Err(ref err_msg) = primary_result {
-            if !is_read_only(args) && !never_elevates(args) && (err_msg.contains("Access denied") || err_msg.contains("write access denied") || err_msg.contains("profiles access denied") || err_msg.contains("checkprefs access denied") || err_msg.contains("sudo")) {
+            if should_elevate(args, err_msg) {
                 return Self::run_cmd_elevated(args, app, logger).await;
             } else {
                 logger.log(
@@ -692,20 +761,16 @@ impl TailscaleCli {
         let mut last_line = String::new();
         if let Some(stderr) = child.stderr.take() {
             let mut reader = tokio::io::BufReader::new(stderr).lines();
-            let deadline = Instant::now() + Duration::from_secs(15);
-            while Instant::now() < deadline {
-                match tokio::time::timeout(Duration::from_millis(3500), reader.next_line()).await {
-                    Ok(Ok(Some(line))) => {
-                        logger.log(app, LogLevel::Info, "TailscaleCLI", &format!("{} output: {}", login_cmd, line), None);
-                        if !line.trim().is_empty() {
-                            last_line = line.trim().to_string();
-                        }
-                        if let Some(candidate) = crate::control_server::extract_sign_in_url(&line, allow_http) {
-                            found_url = Some(candidate);
-                            break;
-                        }
-                    }
-                    _ => break,
+            let deadline = tokio::time::Instant::now() + LOGIN_LINK_WAIT;
+            // Ends early when the program closes its output, usually because it is ending.
+            while let Ok(Ok(Some(line))) = tokio::time::timeout_at(deadline, reader.next_line()).await {
+                logger.log(app, LogLevel::Info, "TailscaleCLI", &format!("{} output: {}", login_cmd, line), None);
+                if !line.trim().is_empty() {
+                    last_line = line.trim().to_string();
+                }
+                if let Some(candidate) = crate::control_server::extract_sign_in_url(&line, allow_http) {
+                    found_url = Some(candidate);
+                    break;
                 }
             }
             // Keep draining stderr so the CLI never blocks on a full pipe while waiting for sign-in.
@@ -720,11 +785,15 @@ impl TailscaleCli {
         }
 
         // The CLI may have died at once (e.g. "Access denied"): report that, not a fake sign-in link.
+        // Its output can close a moment before it has ended, so give it that moment.
+        let mut finished = false;
         if found_url.is_none()
-            && let Ok(Some(status)) = child.try_wait()
-            && !status.success()
+            && let Ok(Ok(status)) = tokio::time::timeout(Duration::from_secs(1), child.wait()).await
         {
-            return Err(if last_line.is_empty() { format!("`tailscale {}` exited with {}", login_cmd, status) } else { last_line });
+            if !status.success() {
+                return Err(if last_line.is_empty() { format!("`tailscale {}` exited with {}", login_cmd, status) } else { last_line });
+            }
+            finished = true;
         }
 
         let final_url = match (found_url, login_server) {
@@ -732,15 +801,18 @@ impl TailscaleCli {
             // A custom server that printed no link: never fall back to Tailscale's own sign-in page.
             (None, Some(server)) => {
                 return Err(format!(
-                    "{} did not give a sign-in link within 15 seconds. Check the address and that the server is reachable from this computer.",
+                    "{} did not give a sign-in link. Check the address and that the server is reachable from this computer.",
                     server
                 ));
             }
-            (None, None) => "https://login.tailscale.com".to_string(),
+            // It succeeded without asking for a sign-in: nothing to open, the next status shows the connection.
+            (None, None) if finished => "https://login.tailscale.com".to_string(),
+            // Tailscale's plain sign-in page would not register this device, so it is no substitute for the link.
+            (None, None) => return Err("Tailscale did not give a sign-in link. Check the internet connection of this computer and try again.".to_string()),
         };
 
         // A link that points somewhere other than the server the user typed is shown but not opened for them.
-        let opens = open && login_server.is_none_or(|s| crate::control_server::sign_in_link_matches(s, &final_url));
+        let opens = open && !finished && login_server.is_none_or(|s| crate::control_server::sign_in_link_matches(s, &final_url));
         if opens {
             let _ = Self::open_browser(&final_url);
         }
@@ -1057,7 +1129,7 @@ impl TailscaleCli {
         if dir.is_empty() || dir.starts_with('-') {
             return Err("Invalid download folder".to_string());
         }
-        Self::run_cmd(&["file", "get", "--conflict=rename", dir], app, logger).await
+        Self::run_cmd(&["file", "get", "--conflict=rename", dir], app, logger).await.map_err(|e| file_permission_error(&e).unwrap_or(e))
     }
 
     /// Asks Tailscale for the best exit node; None when it has no suggestion.
@@ -1091,7 +1163,7 @@ impl TailscaleCli {
         if file_path.is_empty() || file_path.starts_with('-') {
             return Err("Invalid file path".to_string());
         }
-        Self::run_cmd(&["file", "cp", file_path, &format!("{}:", target)], app, logger).await
+        Self::run_cmd(&["file", "cp", file_path, &format!("{}:", target)], app, logger).await.map_err(|e| send_error(target, &e))
     }
 
     pub async fn ping_peer(target: &str, app: Option<&AppHandle>, logger: &DebugLogger) -> Result<PingResult, String> {
@@ -1104,11 +1176,6 @@ impl TailscaleCli {
     pub async fn whois(target: &str, app: Option<&AppHandle>, logger: &DebugLogger) -> Result<String, String> {
         validate_target(target, "whois target")?;
         Self::run_cmd(&["whois", "--json", target], app, logger).await
-    }
-
-    pub async fn forget_peer(target: &str, app: Option<&AppHandle>, logger: &DebugLogger) -> Result<String, String> {
-        validate_target(target, "peer")?;
-        Self::run_cmd(&["forget", target], app, logger).await
     }
 
     /// Sets (or, with an empty string, clears) the exit node via `tailscale set`.
@@ -1124,6 +1191,50 @@ impl TailscaleCli {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_send_says_what_happened() {
+        // Both recorded from client 1.106.6.
+        let offline = "\u{1b}[K# warning: laptop is reportedly offline; trying anyway\n502 Bad Gateway:";
+        assert!(send_error("laptop", offline).starts_with("The device is offline"));
+        assert_eq!(send_error("nsa", "error looking up IP of \"nsa\": lookup nsa on 127.0.0.53:53: server misbehaving"), "No device called 'nsa' was found.");
+        assert!(send_error("nas", "502 Bad Gateway: dial tcp").contains("could not be reached"));
+        assert_eq!(send_error("nas", "a.txt 10%\r\u{1b}[Ka.txt 20%\n\u{1b}[K403 Forbidden: file access denied\n"), "403 Forbidden: file access denied");
+        assert_eq!(send_error("nas", "\u{1b}[K"), "The file was not sent to 'nas'.");
+    }
+
+    #[test]
+    fn a_large_file_gets_longer_than_other_commands() {
+        assert_eq!(time_limit(&["file", "cp", "a", "nas:"]), CLI_TIMEOUT_FILES);
+        assert_eq!(time_limit(&["file", "get", "--conflict=rename", "x"]), CLI_TIMEOUT_FILES);
+        assert_eq!(time_limit(&["cert", "x"]), CLI_TIMEOUT_CERT);
+        assert_eq!(time_limit(&["status"]), CLI_TIMEOUT);
+    }
+
+    #[test]
+    fn only_a_refusal_raises_a_password_prompt() {
+        let stopped = "failed to connect to local tailscaled; it doesn't appear to be running (sudo systemctl start tailscaled ?)";
+        let denied = "Access denied: prefs write access denied\n\nUse 'sudo tailscale set --ssh=true'.";
+        assert!(!should_elevate(&["up"], stopped), "no password starts the service");
+        assert!(should_elevate(&["set", "--ssh=true"], denied));
+        assert!(!should_elevate(&["status", "--json"], denied));
+    }
+
+    #[test]
+    fn moving_files_never_runs_as_administrator() {
+        for args in [&["file", "get", "--conflict=rename", "/home/a/Downloads"][..], &["file", "cp", "/home/a/x", "nas:"]] {
+            assert!(never_elevates(args) && !should_elevate(args, "Access denied: file access denied"), "{args:?}");
+        }
+        assert!(send_error("nas", "Access denied: file access denied").contains("does not let your user"));
+        assert_eq!(file_permission_error("no such directory"), None);
+    }
+
+    #[test]
+    fn background_reads_are_not_logged_but_actions_are() {
+        assert!(is_background_read(&["status", "--json"]) && is_background_read(&["switch", "--list", "--json"]));
+        assert!(is_background_read(&["debug", "localapi", "GET", "/localapi/v0/files/"]));
+        assert!(!is_background_read(&["switch", "5708"]) && !is_background_read(&["debug", "prefs"]));
+    }
 
     #[test]
     fn elevation_reports_the_real_result() {
@@ -1265,6 +1376,32 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.contains("hs.example.com") && !err.contains("login.tailscale.com"), "{err}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_slow_sign_in_link_is_waited_for() {
+        let dir = temp_dir("login-slow");
+        let (script, _) = write_login_shim(&dir, "sleep 4; echo 'https://login.tailscale.com/a/abc123' >&2");
+        let args = [vec![script], login_args("up", None)].concat();
+        let (url, _child) = TailscaleCli::begin_login_with("/bin/sh", "up", &args, None, false, None, &DebugLogger::new(20)).await.unwrap();
+        assert_eq!(url, "https://login.tailscale.com/a/abc123");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn no_link_is_an_error_and_a_refusal_is_repeated() {
+        let dir = temp_dir("login-none");
+        let run = |line: &'static str| {
+            let (script, _) = write_login_shim(&dir, line);
+            let args = [vec![script], login_args("up", None)].concat();
+            async move { TailscaleCli::begin_login_with("/bin/sh", "up", &args, None, false, None, &DebugLogger::new(20)).await }
+        };
+        assert!(run("exec 2>&-").await.unwrap_err().contains("did not give a sign-in link"));
+        assert_eq!(run("echo 'Access denied: no' >&2; exit 1").await.unwrap_err(), "Access denied: no");
+        assert!(run("exit 0").await.is_ok(), "already signed in");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

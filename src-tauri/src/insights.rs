@@ -99,6 +99,8 @@ pub struct StatusBundle {
     pub insights: Insights,
     /// Unix milliseconds when the status was read.
     pub updated_at: i64,
+    /// Traffic right now. Needs the reading before this one, so the monitor fills it in; zero elsewhere.
+    pub live: crate::live::Throughput,
 }
 
 /// How traffic currently reaches a peer.
@@ -288,7 +290,7 @@ pub fn compute(status: &TailscaleStatus, now_ms: i64) -> Insights {
 
 pub fn bundle(status: TailscaleStatus, now_ms: i64) -> StatusBundle {
     let insights = compute(&status, now_ms);
-    StatusBundle { status, insights, updated_at: now_ms }
+    StatusBundle { status, insights, updated_at: now_ms, live: Default::default() }
 }
 
 #[cfg(test)]

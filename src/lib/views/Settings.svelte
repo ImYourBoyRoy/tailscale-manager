@@ -81,7 +81,7 @@
   }
 </script>
 
-<div class="page">
+<div class="page form">
   <PageHeader title="Settings" subtitle="Preferences for this device. Changes apply immediately." />
 
   {#if !prefs}

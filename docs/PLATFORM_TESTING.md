@@ -299,6 +299,18 @@ Covered by unit tests against the dispatcher; nothing here has been run with a r
 - [ ] **Recent activity** shows the calls with the right outcome (Done, Failed, Refused by your settings). Open `agent-activity.jsonl` in the data folder: it is `-rw-------` and holds no device names, addresses or output.
 - [ ] **Teach your agent, Install** writes `SKILL.md` to `~/.claude/skills/tailscale-manager-agent/`; Claude Code lists the skill after a restart. After an app update the card offers **Update** when the guide changed.
 
+## 19. Window, map, details panel, SSH and choosers
+
+- [ ] **Map** (Overview): every device appears once. Expected: line styles match `tailscale status` (direct, relay, idle, offline); choosing a device opens its details.
+- [ ] **Traffic**: copy a large file to another device. Expected: the Overview, the device row, the details panel and the status bar all show the rate, and it falls back when the copy ends.
+- [ ] **History**: disconnect and connect a second device. Expected: one line for each change.
+- [ ] **Details panel**: choose a device, use the arrow keys, press `Esc`. Expected: the panel follows the selection and closes. Ping draws a latency chart until stopped.
+- [ ] **Open SSH in a terminal** on a device running Tailscale SSH. Expected: your terminal opens with a working, visible session (Windows: Windows Terminal, or a console window without it).
+- [ ] **Choosers**: Send file, Share a folder and Save certificate files. Expected: the system chooser opens in front of the window; Cancel changes nothing.
+- [ ] **Drop files** on a device row, also with display scaling at 150 %. Expected: the row under the pointer is highlighted and is the one the files go to.
+- [ ] **Tray under load**: open the tray menu repeatedly while devices come and go. Expected: no freeze; when the Tailscale service stops, the menu says it is unavailable.
+- [ ] **Themes**: System, Light, Dark, and change the desktop's theme while on System. Expected: the window follows at once.
+
 ## Result summary (copy into an issue or PR)
 
 | Section | Pass / Fail / N/A | Notes and issue links |

@@ -10,6 +10,7 @@ export interface NavItem {
   icon: typeof Monitor;
 }
 
+/** The position in this list is the page's shortcut (Ctrl/Cmd 1 to 9, then 0), so the order must stay. */
 export const NAV: NavItem[] = [
   { id: 'overview', label: 'Overview', icon: LayoutDashboard },
   { id: 'devices', label: 'Devices', icon: Monitor },
@@ -21,4 +22,11 @@ export const NAV: NavItem[] = [
   { id: 'agents', label: 'AI agents', icon: Bot },
   { id: 'sharing', label: 'Sharing', icon: Share2 },
   { id: 'policy', label: 'Policy', icon: ScrollText }
+];
+
+/** How the sidebar groups the pages. */
+export const NAV_GROUPS: { label: string; pages: ViewId[] }[] = [
+  { label: 'Tailnet', pages: ['overview', 'devices', 'exitnodes', 'sharing', 'network'] },
+  { label: 'Manage', pages: ['account', 'policy', 'agents'] },
+  { label: 'App', pages: ['settings', 'updates'] }
 ];

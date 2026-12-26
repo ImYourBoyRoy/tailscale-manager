@@ -4,7 +4,8 @@
   import { toasts } from '../state/toast.svelte';
 
   interface Props {
-    value: string;
+    /** The text, or a function that makes it when it is costly to keep ready. */
+    value: string | (() => string);
     label?: string;
     size?: number;
     /** Visible text next to the icon, for a copy that needs explaining. */
@@ -16,7 +17,7 @@
   async function copy(e: MouseEvent) {
     e.stopPropagation();
     try {
-      await navigator.clipboard.writeText(value);
+      await navigator.clipboard.writeText(typeof value === 'function' ? value() : value);
       copied = true;
       setTimeout(() => (copied = false), 1500);
     } catch {

@@ -1,5 +1,5 @@
 <!-- ./src/lib/ui/AccountSwitcher.svelte
-     Top-bar account menu: shows the active account and switches in one click. Built on Menu.svelte. -->
+     Account menu in the sidebar: shows the active account and switches in one click. Built on Menu.svelte. -->
 <script lang="ts">
   import { Check, ChevronDown, Plus, UsersRound } from '@lucide/svelte';
   import { tailnet } from '../state/app.svelte';
@@ -23,6 +23,7 @@
   label="Accounts"
   triggerLabel="Account: {active ? tailnet.accountName(active) : 'none'}. Switch account"
   triggerClass="btn sm switcher"
+  align="start"
   disabled={tailnet.accountBusy}
 >
   {#snippet trigger()}
