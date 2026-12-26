@@ -335,8 +335,8 @@ d=$(dirname "$0"); touch "$d/shares"
 echo "$*" >> "$d/calls"
 case "$1 $2" in
   "status --json") echo '{"BackendState":"Running","CertDomains":["laptop.tail1234.ts.net"],"Self":{"ID":"n1","PublicKey":"k","HostName":"laptop","DNSName":"laptop.","OS":"linux","CapMap":{"drive:share":null,"drive:access":null}}}';;
-  "drive list") printf '%-20s    %-60s    %s\n' name path as; printf '%.20s    %.60s    --\n' -------------------- ------------------------------------------------------------
-    while IFS='|' read -r n p; do printf '%-20s    %-60s    %s\n' "$n" "$p" me; done < "$d/shares";;
+  "drive list") printf '%-20s    %-200s    %s\n' name path as; printf '%s    %s    --\n' "$(printf %020d 0 | tr 0 -)" "$(printf %0200d 0 | tr 0 -)"
+    while IFS='|' read -r n p; do printf '%-20s    %-200s    %s\n' "$n" "$p" me; done < "$d/shares";;
   "drive share") [ -e "$d/deny" ] && { echo "Access denied: nope. Use 'sudo tailscale drive share'" >&2; exit 1; }; echo "$3|$4" >> "$d/shares";;
   "drive rename") sed -i.bak "s/^$3|/$4|/" "$d/shares";;
   "drive unshare") grep -v "^$3|" "$d/shares" > "$d/n"; mv "$d/n" "$d/shares";;
@@ -348,7 +348,7 @@ esac
     #[tokio::test]
     async fn folders_and_certificates_from_start_to_finish() {
         let _turn = crate::tailscale::TEST_CLI_TURN.lock().await;
-        // Short: the stand-in's path column is 60 wide.
+        // The stand-in's path column is a fixed 200 wide (macOS temp folders are long); the real one fits its content.
         let dir = std::env::temp_dir().join(format!("tsm-dr-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("my docs")).unwrap();

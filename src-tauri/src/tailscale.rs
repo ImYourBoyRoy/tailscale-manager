@@ -278,7 +278,7 @@ pub fn never_elevates(args: &[&str]) -> bool {
 #[cfg(test)]
 pub(crate) static TEST_CLI: parking_lot::Mutex<Option<String>> = parking_lot::Mutex::new(None);
 /// Held for a whole test that installs a stand-in, so two of them never swap each other's.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(crate) static TEST_CLI_TURN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// A wedged CLI must not stall the poller forever.
