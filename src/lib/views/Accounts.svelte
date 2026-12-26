@@ -311,7 +311,7 @@
 
   <!-- The links come from Rust: a custom control server has no Tailscale admin console. -->
   {#if tailnet.activeAccount?.admin_console}
-    {@const admin = tailnet.activeAccount.admin_console}
+    {const admin = $derived(tailnet.activeAccount.admin_console)}
     <section class="card" aria-label="Admin console">
       <div class="card-head"><h2>Admin console</h2></div>
       <div class="card-body row wrap">

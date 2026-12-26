@@ -297,7 +297,10 @@ export async function checkUpdate(): Promise<UpdateCheckResult> {
     is_installed: true,
     installed_version: '1.96.2',
     candidate_version: '1.96.2',
-    update_available: false
+    update_available: false,
+    manager: 'APT',
+    can_upgrade: true,
+    advice: null
   };
 }
 
@@ -362,8 +365,15 @@ export async function getMcpInfo(): Promise<McpInfo> {
     port: 46382,
     token: '0'.repeat(64),
     listening: true,
-    error: null
+    error: null,
+    program: '/usr/bin/tailscale-manager'
   };
+}
+
+/** Replaces the agent token; agents using the old one are refused from then on. */
+export async function rotateMcpToken(): Promise<McpInfo> {
+  if (isTauri()) return invoke<McpInfo>('rotate_mcp_token');
+  return { ...(await getMcpInfo()), token: '1'.repeat(64) };
 }
 
 /** Runs a JSON-RPC request through the in-process MCP dispatcher (no HTTP, no token needed). */

@@ -54,7 +54,7 @@
 
   <div class="stats">
     <div class="stat">
-      <div class="k">Devices online</div>
+      <div class="k">Other devices online</div>
       <div class="v">{tailnet.online.length}<span class="faint">/{tailnet.peers.length}</span></div>
       <div class="s">{tailnet.peers.length - tailnet.online.length} offline</div>
     </div>
@@ -115,7 +115,7 @@
             </thead>
             <tbody>
               {#each active as p (p.ID)}
-                {@const path = peerPath(p)}
+                {const path = $derived(peerPath(p))}
                 <tr data-peer-id={p.ID}>
                   <td>
                     <div class="row"><span class="dot ok"></span><span class="truncate">{p.HostName}</span></div>

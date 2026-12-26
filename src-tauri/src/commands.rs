@@ -629,6 +629,25 @@ pub struct McpInfo {
     token: String,
     listening: bool,
     error: Option<String>,
+    /// The full path that starts this copy of the app, for clients that launch `--mcp-stdio` themselves: only the
+    /// .deb and .rpm packages put `tailscale-manager` on the PATH.
+    program: String,
+}
+
+/// The AppImage file when running from one (its inner path disappears when the app closes), else the executable.
+fn program_path(appimage: Option<std::ffi::OsString>, exe: Option<std::path::PathBuf>) -> String {
+    appimage
+        .filter(|p| !p.is_empty())
+        .map(std::path::PathBuf::from)
+        .or(exe)
+        .map_or_else(|| "tailscale-manager".to_string(), |p| p.to_string_lossy().into_owned())
+}
+
+/// Replaces the agent token; agents using the old one must be given the new one.
+#[tauri::command]
+pub fn rotate_mcp_token(mcp: State<'_, McpState>) -> Res<McpInfo> {
+    mcp.rotate_token()?;
+    Ok(get_mcp_info(mcp))
 }
 
 #[tauri::command]
@@ -637,9 +656,10 @@ pub fn get_mcp_info(mcp: State<'_, McpState>) -> McpInfo {
     McpInfo {
         endpoint: format!("http://127.0.0.1:{}/mcp", MCP_PORT),
         port: MCP_PORT,
-        token: mcp.token().to_string(),
+        token: mcp.token(),
         listening: l.listening,
         error: l.error,
+        program: program_path(std::env::var_os("APPIMAGE"), std::env::current_exe().ok()),
     }
 }
 
@@ -910,4 +930,18 @@ pub async fn admin_set_device_tags(key: String, node_id: String, tags: Vec<Strin
 #[tauri::command]
 pub async fn admin_create_auth_key(key: String, request: AuthKeyRequest, admin: State<'_, AdminState>) -> Res<AuthKeyCreated> {
     admin.hub()?.create_auth_key(&key, &request).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::program_path;
+    use std::path::PathBuf;
+
+    #[test]
+    fn the_agent_command_names_a_file_that_outlives_the_window() {
+        let exe = || Some(PathBuf::from("/tmp/.mount_abc/usr/bin/tailscale-manager"));
+        assert_eq!(program_path(Some("/home/a/Apps/tsm.AppImage".into()), exe()), "/home/a/Apps/tsm.AppImage");
+        assert_eq!(program_path(None, Some(PathBuf::from("/usr/bin/tailscale-manager"))), "/usr/bin/tailscale-manager");
+        assert_eq!(program_path(Some("".into()), None), "tailscale-manager");
+    }
 }

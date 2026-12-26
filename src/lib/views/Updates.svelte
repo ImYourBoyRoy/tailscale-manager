@@ -50,7 +50,7 @@
   <AppUpdateCard />
 
   <div class="section-head"><h2>Tailscale client</h2><button class="btn sm" onclick={check} disabled={checking}><RefreshCw size={14} /> {checking ? 'Checking…' : 'Check now'}</button></div>
-  <p class="hint">Checked against your system's package manager. Updating needs administrator approval.</p>
+  <p class="hint">Checked against your system's package manager, or Tailscale's own release list when it is not managed by one.</p>
 
   {#if info && !info.is_installed}
     <div class="banner warn" role="status">
@@ -60,10 +60,17 @@
   {:else if info?.update_available}
     <div class="banner info" role="status">
       <div class="grow"><strong>Update available.</strong> <span class="muted">{info.installed_version} → {info.candidate_version}</span></div>
-      <button class="btn sm primary" onclick={() => (confirmOpen = true)}><Download size={14} /> Update</button>
+      {#if info.can_upgrade}
+        <button class="btn sm primary" onclick={() => (confirmOpen = true)}><Download size={14} /> Update</button>
+      {:else}
+        <button class="btn sm" onclick={() => openUrl('https://tailscale.com/download')}>Download page</button>
+      {/if}
     </div>
+    {#if info.advice}<p class="hint">{info.advice}</p>{/if}
+  {:else if info?.candidate_version === 'Unknown'}
+    <div class="banner warn" role="status"><div class="grow"><strong>Could not find the newest version.</strong> <span class="muted">Check your internet connection and try again.</span></div></div>
   {:else if info}
-    <div class="banner" role="status"><div class="grow"><strong>Up to date.</strong> <span class="muted">No newer version found in your package sources.</span></div></div>
+    <div class="banner" role="status"><div class="grow"><strong>Up to date.</strong> <span class="muted">No newer version was found.</span></div></div>
   {/if}
 
   <SetupCheck />
@@ -76,7 +83,7 @@
       <dl class="kv">
         <dt>Installed</dt><dd class="mono">{info?.installed_version ?? '–'}</dd>
         <dt>Available</dt><dd class="mono">{info?.candidate_version ?? '–'}</dd>
-        <dt>Package manager</dt><dd class="muted">APT (Linux) · Homebrew (macOS) · winget (Windows)</dd>
+        <dt>Managed by</dt><dd>{info?.is_installed ? info.manager : '–'}</dd>
       </dl>
     </div>
   </section>
@@ -86,7 +93,7 @@
   Tailscale Manager is an unofficial app for managing Tailscale. It is not affiliated with, or endorsed by, Tailscale Inc. “Tailscale” is a trademark of Tailscale Inc.
 </p>
 
-<Dialog open={confirmOpen} title="Update Tailscale?" description="Your system will ask for administrator approval. The connection may drop briefly." onclose={() => (confirmOpen = false)}>
+<Dialog open={confirmOpen} title="Update Tailscale?" description="Your system may ask for administrator approval. The connection may drop briefly." onclose={() => (confirmOpen = false)}>
   <span class="muted">{info?.installed_version} → {info?.candidate_version}</span>
   {#snippet footer()}
     <button class="btn" onclick={() => (confirmOpen = false)}>Cancel</button>

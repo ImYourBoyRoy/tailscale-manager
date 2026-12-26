@@ -58,7 +58,7 @@ Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | `agent_controls.rs` | What the person allows agents to do: `AgentControls` (read-only mode, switched-off tools), the pure `check` and `visible` rules, and `ControlStore` over `agent-controls.json` in the app data folder (owner-only, atomic, re-read when the file changes so the window and a headless `--mcp-stdio` process agree). The window's store *guards* its copy: it compares the file on every request, restores its own copy if the file was edited, deleted or corrupted, and the next `controls_now()` records an `altered` activity entry; a following store (the stdio process) only reads. Rust enforces it on every request; the page only edits it. |
 | `agent_activity.rs` | A short record of what agents did: tool, time, write or read, outcome (done, failed, refused by the controls, or `altered` when the controls file was changed outside the app) and argument names only, never values or results. `agent-activity.jsonl` in the app data folder (owner-only), trimmed to 300 entries. Calls from the in-app tester are not recorded. |
 | `serve.rs` | Tailscale Serve and Funnel. Pure functions: parse `serve status --json` into entries (HTTPS/HTTP proxies and path mounts, TCP and TLS-terminated TCP, file/text/redirect handlers, Funnel per host:port, foreground sessions, Services), strict validation (loopback targets only, ports, mount paths), argument builders, conflict planning, Funnel planning (exact public URL required), CLI version gate (1.60.0), and translation of CLI errors. Thin async wrappers run the CLI under a write lock, re-read, and verify. `Actor::Agent` (MCP) is a strict subset of `Actor::User` (app): no Funnel, no reset, no overwrite, no public entries. |
-| `tailscale_update.rs` | Tailscale client version check and upgrade through apt (Linux), Homebrew (macOS) or winget (Windows). |
+| `tailscale_update.rs` | Updates of the Tailscale client. Finds who owns the installed client (`Manager`: APT, DNF, Zypper, pacman, Homebrew formula or cask, winget, or unknown), asks that owner for the newest version and falls back to `tailscale version --upstream`. Upgrades only where one package can be upgraded safely without a terminal; otherwise returns the step to take (`advice`). Only a strictly newer version counts as an update. Queries time out after 30 s. |
 | `app_update.rs` | Updates of this app. Classifies the install (AppImage, macOS app, Windows installer, Linux package, disk image, development, other) to decide whether it can replace itself; checks the signed release manifest through `tauri-plugin-updater` (about twice a day, or on demand); downloads with progress and signature verification; installs and restarts; remembers skipped and announced versions (`app-update.json`) and a "just updated" marker so the window reopens after a restart; sends one notification per version and feeds the tray entry. Publishes one `AppUpdateState` through the `app-update` event; the UI never infers anything. Tested end to end against a local release server (tampered package, downgrade attempt, unreachable server). |
 | `debug_logger.rs` | `DebugLogger`: 500-entry in-memory ring buffer; emits `debug-log-event`. |
 
@@ -70,13 +70,15 @@ Conventions that follow from this are in [CONTRIBUTING.md](../CONTRIBUTING.md).
 | Path | Role |
 | --- | --- |
 | `main.ts`, `App.svelte` | Mounts the app; shell with navigation, theme switch, global shortcuts, debug console toggle. |
-| `lib/nav.ts` | The page list shared by the sidebar, `Ctrl/Cmd 1-9` shortcuts and the command palette. |
+| `lib/nav.ts` | The page list shared by the sidebar, `Ctrl/Cmd 1-9` and `0` shortcuts and the command palette. |
 | `lib/views/` | One file per page: `Overview`, `Devices`, `ExitNodes`, `Settings`, `Network`, `Accounts`, `Updates`, `Agents`, `Sharing`. |
 | `lib/ui/` | Reusable pieces: `Dialog` (native `<dialog>`), `Menu`, `Toggle`, `Toasts`, `CopyButton`, `PageHeader`, `DebugConsole`, `AccountSwitcher`, `BrandMark`, `CommandPalette` (`Ctrl/Cmd K`), `SetupCheck`, `AppSettingsCard` ("This app"). |
 | `lib/state/` | Svelte 5 rune state: `app.svelte.ts` (status, theme, navigation, debug panel) and `toast.svelte.ts`. Status arrives from the `status-update` event; a 15 s watchdog refresh covers a stalled monitor, and accounts are re-read about every 30 s. |
 | `lib/tauriApi.ts` | The only place that calls `invoke()` and `listen()`. Serves `mock.ts` data when not running inside Tauri. |
 | `lib/types.ts` | TypeScript mirrors of the serialised Rust structs. |
 | `lib/mock.ts` | Fictional tailnet for `npm run dev`. |
+| `lib/platform.ts`, `lib/agentSnippets.ts` | The operating system the window runs on (⌘ or Ctrl labels) and the agent commands written for its shell (POSIX or PowerShell). Tested with vitest. |
+| `lib/drafts.ts` | `followLive`: a text field that follows the live setting until the person edits it. |
 | `lib/format.ts`, `lib/collections.ts` | Pure presentation helpers (bytes, durations, sorting). Tested with vitest (`npm test`, `src/**/*.test.ts`). |
 | `styles/` | `tokens.css` (design tokens, light and dark), `base.css`, `layout.css`, `components.css`, `utilities.css`, imported through `index.css`. `scripts/check-tokens.mjs` verifies the light and dark token sets stay consistent and runs as part of `npm run check`. |
 
@@ -187,7 +189,7 @@ registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes argum
 | `get_app_settings` | none | `AppSettingsView` | App settings plus whether the OS login item really exists. |
 | `set_app_settings` | `settings: AppSettings` | `AppSettingsView` | Saves `settings.json` and enables or disables launch at login. |
 | `test_notification` | none | none | Shows a test desktop notification. |
-| `check_update` | none | `UpdateCheckResult` | `tailscale version` plus apt-cache, brew livecheck or winget search (the Tailscale client, not this app). |
+| `check_update` | none | `UpdateCheckResult` (adds `manager`, `can_upgrade`, `advice`) | `tailscale version`, the owning package manager, and `tailscale version --upstream --json` as the fallback (the Tailscale client, not this app). |
 | `get_app_update` | none | `AppUpdateState` | Current state of this app's updates. |
 | `check_app_update` | none | `AppUpdateState` | User-initiated check; failures are reported in the state. |
 | `download_app_update` | none | `AppUpdateState` | Downloads and verifies the offered package; progress arrives as `app-update` events. Refused when this install cannot replace itself. |
@@ -198,7 +200,8 @@ registered in `tauri::generate_handler!` in `lib.rs`). The frontend passes argum
 | `open_url` | `url` | `()` | Opens an `https://` URL in the system browser; anything else is refused. |
 | `get_debug_logs` | none | `Vec<LogEntry>` | Returns the ring buffer. |
 | `clear_debug_logs` | none | none | Clears the ring buffer. |
-| `get_mcp_info` | none | `McpInfo` (endpoint, port, token, listening, error) | What the AI agents page shows. |
+| `get_mcp_info` | none | `McpInfo` (endpoint, port, token, listening, error, program) | What the AI agents page shows. `program` is the path that starts this copy (the AppImage file, not its temporary mount). |
+| `rotate_mcp_token` | none | `McpInfo` | Replaces the bearer token, in the file first and then in memory; the old one stops working at once. |
 | `mcp_local_call` | `method`, `params?` | JSON-RPC response | Runs a JSON-RPC request in process for the tool tester (no HTTP, no token). |
 | `list_all_mcp_tools` | none | JSON array of tool definitions | Every tool, including ones switched off, so the page can switch them back on (`tools/list` over MCP shows only what the controls allow). |
 | `get_agent_controls` | none | `{read_only, disabled_tools}` | Read-only mode and the list of switched-off tools. |
@@ -246,11 +249,11 @@ grep -A2 '#\[tauri::command\]' src-tauri/src/commands.rs | grep -E 'fn [a-z_]+'
 
 ### MCP interface (not IPC)
 
-- HTTP: `POST /mcp` (JSON-RPC 2.0, protocol `2025-06-18`), `GET /mcp`, `GET /api/status` and
+- HTTP: `POST /mcp` (JSON-RPC 2.0, protocol `2025-11-25`, `2025-06-18` or `2024-11-05`, negotiated in `initialize`), `GET /mcp`, `GET /api/status` and
   `GET /api/peers` require the bearer token. `GET /` is an unauthenticated liveness probe.
 - stdio: `tailscale-manager --mcp-stdio` serves the same JSON-RPC methods over stdin/stdout, one
-  message per line, with no window and no token (the parent process owns the pipes). On a Windows
-  release build, which has no console, use the HTTP endpoint instead.
+  message per line, with no window and no token (the parent process owns the pipes). CI starts the built
+  program this way on all three systems (`scripts/mcp-stdio-smoke.mjs`).
 - Read-only tools: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_serve_config`, `get_dns_status`, `dns_query`, `suggest_exit_node`, `run_netcheck`, `run_diagnostics`, `get_derp_regions`, `get_lock_status`, `get_logs`.
 - Write tools: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy`, `serve_remove`. No tool exposes Funnel or reset-all; a test asserts it.
 - `serve.rs` holds the rules for the Serve tools (see its module row); `mcp_server.rs` passes `Actor::Agent`.

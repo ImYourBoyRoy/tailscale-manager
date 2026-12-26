@@ -161,7 +161,7 @@
     <div class="empty"><p>Sign in to an account to set up admin access.</p></div>
   {:else}
     {#each tailnet.accounts as a (a.key)}
-      {@const s = admin.of(a.key)}
+      {const s = $derived(admin.of(a.key))}
       <div class="admin-account">
         <div class="setting start">
           <div class="text">

@@ -32,9 +32,9 @@ What to expect (best effort; this is a single-maintainer project):
 | 1.x (latest release) | Yes |
 | Anything older, or unreleased commits | No |
 
-Only the latest 1.x release receives security fixes. The project has no released version yet
-(see [CHANGELOG.md](CHANGELOG.md)); until the first release, the `main` branch is the supported
-target.
+Only the latest 1.x release receives security fixes. See the
+[latest release](https://github.com/imyourboyroy/tailscale-manager/releases/latest) and
+[CHANGELOG.md](CHANGELOG.md).
 
 ## Scope and threat model
 
@@ -110,8 +110,9 @@ design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   authorisation; the app gains no privilege from it. Changes to Tailscale are made only through the
   validated CLI path.
 - **Outbound network use.** Besides the local daemon and the `tailscale` CLI, the app contacts
-  `https://api.tailscale.com` only if you enable the live view, your package manager only when you
-  press the Tailscale update check or upgrade, and `https://github.com` (the release manifest, and
+  `https://api.tailscale.com` only if you enable the live view or admin access, your package manager
+  when the Updates page checks or upgrades the Tailscale client (and, when it cannot name a version,
+  `pkgs.tailscale.com` through the client's own `tailscale version --upstream`), and `https://github.com` (the release manifest, and
   the package when you choose to install) for its own updates, at startup and about twice a day
   unless you turn that off. It opens no other network listener besides the MCP port.
 - **App updates.** Packages are signed with a minisign key (`TAURI_SIGNING_PRIVATE_KEY`, held only as
@@ -167,8 +168,10 @@ Off by default. When you enable it for an account, the app holds a **write-capab
 - **Port squatting.** If another local process binds `127.0.0.1:46382` before the app does, the
   MCP server cannot start (this is logged), and an MCP client configured with the real token
   would send that token to the squatter. Treat an unexpected "failed to bind" log line as a
-  warning, and rotate the token (delete the `mcp-token` file while the app is closed).
-- **The token is a long-lived credential.** There is no automatic rotation. Anyone holding it can
+  warning, and replace the token on the AI agents page once the port is free again. The app retries
+  the port every 10 seconds.
+- **The token is a long-lived credential.** There is no automatic rotation; **Replace** on
+  the AI agents page issues a new one and the old one stops working at once. Anyone holding it can
   use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`,
   `serve_proxy`, `serve_remove`). `serve_proxy` can expose any local port to your tailnet (never to
   the internet), so tailnet access controls still matter.

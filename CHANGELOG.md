@@ -18,10 +18,27 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Three read-only MCP tools:** `run_diagnostics`, `get_derp_regions` and `get_lock_status` (agents could not see what the window shows).
 - **About** (sidebar footer, or the command palette): version, a short description with the not-affiliated notice, and links to the author's website (imyourboyroy.com), GitHub profile, the source and releases, and the issue tracker. Package metadata now carries the same homepage, repository and MIT license.
 - **This device** is listed first on the Devices page, with a badge (no ping, send or forget on it).
+- **Tailscale client updates beyond APT, Homebrew and winget.** The Updates page says who manages the installed client, also upgrades through DNF and Zypper, and shows the exact step for pacman, the Homebrew cask, the App Store and other installs. When the package manager cannot name a version it asks Tailscale itself.
+- **Replace the agent token** on the AI agents page; the old one stops working at once.
+- **Agent commands for your own shell.** PowerShell commands on Windows, the full program path for an AppImage, macOS or Windows, and a button that copies the line that sets the token.
+- **`Ctrl/⌘ 0`** opens the tenth page (Policy); shortcuts are labelled ⌘ on a Mac.
+- README: contents, status and a troubleshooting table. CI now starts the built program with `--mcp-stdio` on Linux, macOS and Windows.
 
 ### Fixed
 
 - The Permissions card ("Control Tailscale without root") now shows **Granted** when your user is already the operator, instead of an always-available Grant button that did nothing visible. Granting reads the result back and says if it did not take effect. The card is hidden on macOS and Windows, where the permission does not exist.
+- **macOS: commands no longer open the Tailscale window.** The CLI inside `Tailscale.app` is told to act as the command line, and Homebrew is found when the app is opened from Finder.
+- **Windows: a refused or failed administrator command is reported as such.** It used to look successful.
+- **Windows builds shipped the agent guide with its file header**, because the checkout changed line endings. Line endings are now fixed for every platform.
+- **Linux AppImage: programs the app starts no longer inherit the bundle's own libraries**, which could break the system tools it calls.
+- **Client updates never offer an older version**, and a dismissed administrator prompt says that nothing was changed.
+- **Settings do not guess.** Switches are locked, with a Try again button, while this device's preferences cannot be read, and unsaved text no longer carries over to another account.
+- The MCP server retries its port every 10 seconds when another program holds it, agrees on a protocol version with the client, and answers event-stream requests the way clients expect.
+- Pages no longer scroll sideways in a small window (Devices, Accounts).
+
+### Changed
+
+- Dependencies refreshed (Tauri 2.13, Svelte 5.63, Vite 8.4, Tokio 1.55).
 
 ## [1.1.1] - 2026-12-09
 

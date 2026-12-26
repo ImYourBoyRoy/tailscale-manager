@@ -161,6 +161,11 @@ export interface UpdateCheckResult {
   installed_version: string;
   candidate_version: string;
   update_available: boolean;
+  /** Who manages the installed client ("APT", "Homebrew", ...). */
+  manager: string;
+  /** The app can run the upgrade itself; otherwise `advice` says what to do. */
+  can_upgrade: boolean;
+  advice: string | null;
 }
 
 // ---- Updates of this app (app_update.rs): Rust decides, the UI only shows the state ----
@@ -242,6 +247,8 @@ export interface McpInfo {
   token: string;
   listening: boolean;
   error: string | null;
+  /** Full path that starts this copy of the app (for `--mcp-stdio`). */
+  program: string;
 }
 
 // ---- Derived by Rust (insights.rs): the UI renders these, it never re-derives them ----

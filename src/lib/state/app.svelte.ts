@@ -64,6 +64,8 @@ export type ViewId =
 export type ThemeChoice = 'system' | 'light' | 'dark';
 export type PeerPath = 'direct' | 'relay' | 'idle' | 'offline';
 
+const PREFS_MAX_AGE_MS = 10_000;
+
 const VIEWS: ViewId[] = ['overview', 'devices', 'exitnodes', 'settings', 'network', 'account', 'updates', 'agents', 'sharing', 'policy'];
 
 function load(key: string): string | null {
@@ -226,11 +228,22 @@ class TailnetStore {
     this.insights = b.insights;
     // A different tailnet means the active account changed (here or via the CLI): re-read accounts.
     const tn = b.status.CurrentTailnet?.Name;
-    if (this.#lastTailnet !== undefined && tn !== this.#lastTailnet) void this.refreshAccounts();
+    if (this.#lastTailnet !== undefined && tn !== this.#lastTailnet) {
+      void this.refreshAccounts();
+      void this.refreshPrefs(); // every setting belongs to the account
+    }
     this.#lastTailnet = tn;
     this.error = null;
     this.lastUpdated = Date.now();
     this.loaded = true;
+    this.refreshPrefsIfShown();
+  }
+
+  #prefsAt = 0;
+
+  /** Settings can be changed from the CLI or by an agent: keep the pages that show them current while they are open. */
+  private refreshPrefsIfShown() {
+    if ((this.view === 'settings' || this.view === 'exitnodes') && Date.now() - this.#prefsAt > PREFS_MAX_AGE_MS) void this.refreshPrefs();
   }
 
   private async loadInitial() {
@@ -254,6 +267,7 @@ class TailnetStore {
   }
 
   async refreshPrefs() {
+    this.#prefsAt = Date.now();
     try {
       this.prefs = await fetchPrefs();
     } catch {
@@ -443,6 +457,7 @@ class TailnetStore {
   go(v: ViewId) {
     this.view = v;
     save('view', v);
+    this.refreshPrefsIfShown();
   }
 
   setTheme(t: ThemeChoice) {

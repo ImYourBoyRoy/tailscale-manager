@@ -6,16 +6,20 @@
 use crate::agent_tools::normalize_cidr;
 use serde_json::{Value, json};
 
-/// The agent usage guide, also installed as a Claude Code skill and served as `tailscale://guide`.
-pub const GUIDE: &str = include_str!("../../skills/tailscale-manager-agent/SKILL.md");
+/// The agent usage guide, also installed as a Claude Code skill and served as `tailscale://guide`. Always with LF
+/// line endings: a Windows checkout may hand the compiler CRLF, which would hide the front matter below.
+pub fn guide() -> &'static str {
+    static GUIDE: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| include_str!("../../skills/tailscale-manager-agent/SKILL.md").replace("\r\n", "\n"));
+    &GUIDE
+}
 
 /// The guide as an agent reads it over MCP: the same text without the skill file's front matter (the `---` block
 /// holds the skill's name and trigger description, which mean nothing to a client that already connected).
 pub fn guide_body() -> &'static str {
-    let rest = GUIDE.strip_prefix("---\n").unwrap_or(GUIDE);
-    match rest.split_once("\n---\n") {
-        Some((_, body)) if GUIDE.starts_with("---\n") => body.trim_start_matches('\n'),
-        _ => GUIDE,
+    match guide().strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")) {
+        Some((_, body)) => body.trim_start_matches('\n'),
+        None => guide(),
     }
 }
 
@@ -223,7 +227,7 @@ pub enum SkillState {
 pub fn skill_state(path: &std::path::Path) -> SkillState {
     match std::fs::read_to_string(path) {
         Err(_) => SkillState::Missing,
-        Ok(text) if text.replace("\r\n", "\n") == GUIDE.replace("\r\n", "\n") => SkillState::Current,
+        Ok(text) if text.replace("\r\n", "\n") == guide() => SkillState::Current,
         Ok(_) => SkillState::Different,
     }
 }
@@ -232,7 +236,7 @@ pub fn install_skill(path: &std::path::Path) -> Result<(), String> {
     let dir = path.parent().ok_or("No folder to install into")?;
     std::fs::create_dir_all(dir).map_err(|e| format!("Could not create {}: {e}", dir.display()))?;
     let tmp = path.with_extension("md.tmp");
-    std::fs::write(&tmp, GUIDE).map_err(|e| format!("Could not write the skill: {e}"))?;
+    std::fs::write(&tmp, guide()).map_err(|e| format!("Could not write the skill: {e}"))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("Could not write the skill: {e}"))
 }
 
@@ -242,8 +246,9 @@ mod tests {
 
     #[test]
     fn the_guide_is_embedded_and_has_its_front_matter() {
-        assert!(GUIDE.starts_with("---\nname: tailscale-manager-agent\n"));
-        assert!(GUIDE.contains("## Workflows"));
+        assert!(guide().starts_with("---\nname: tailscale-manager-agent\n"));
+        assert!(!guide().contains('\r'), "line endings are normalised whatever the checkout used");
+        assert!(guide().contains("## Workflows"));
         let body = guide_body();
         assert!(body.starts_with("# Using Tailscale Manager from an agent"), "front matter removed: {:?}", &body[..40]);
         assert!(!body.contains("name: tailscale-manager-agent") && body.contains("## Workflows"));
@@ -254,7 +259,7 @@ mod tests {
         // The guide must never teach a tool that is not there.
         let names: Vec<String> = crate::mcp_server::tool_names(true).into_iter().chain(crate::mcp_server::tool_names(false)).collect();
         for tool in ["get_status", "list_peers", "run_diagnostics", "get_derp_regions", "get_lock_status", "approve_routes", "propose_policy", "serve_proxy", "serve_remove", "set_exit_node", "set_prefs", "validate_policy", "list_admin_devices", "suggest_exit_node"] {
-            assert!(GUIDE.contains(tool), "{tool} should be in the guide");
+            assert!(guide().contains(tool), "{tool} should be in the guide");
             assert!(names.iter().any(|n| n == tool), "{tool} is in the guide but is not a tool");
         }
     }
@@ -341,7 +346,7 @@ mod tests {
         assert_eq!(skill_state(&path), SkillState::Different);
         install_skill(&path).unwrap();
         assert_eq!(skill_state(&path), SkillState::Current);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), GUIDE);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), guide());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

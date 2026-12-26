@@ -204,7 +204,10 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 - [ ] Results match the "expect" notes above.
 - [ ] From another device on the tailnet, `curl http://<this device's Tailscale IP>:46382/` **fails to connect** (the server is bound to loopback only).
 - [ ] With an MCP client (for example Claude Code, command on the AI agents page), the `get_status` tool returns data; a write tool such as `set_exit_node` with an invalid value such as `--bad` is refused with a validation error.
-- [ ] Stdio mode (Linux/macOS; not available from a Windows release build): `printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | tailscale-manager --mcp-stdio` prints one JSON response line listing the tools and exits when stdin closes, without opening a window.
+- [ ] Stdio mode: add the **stdio** command from the AI agents page to an MCP client and list the tools (Windows too). On Linux and macOS: `printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | tailscale-manager --mcp-stdio` prints one JSON response line listing the tools and exits when stdin closes, without opening a window.
+- [ ] Occupy port 46382 before starting the app (for example `python3 -m http.server 46382 --bind 127.0.0.1`): the page says it is not listening. Stop the other program: within about 10 seconds it listens, without a restart.
+- [ ] **Replace** the token on the AI agents page: a client with the old token gets 401, one with the new token works.
+- [ ] Run each command shown on the AI agents page as copied, in the system's default terminal (PowerShell on Windows).
 - [ ] Delete the token file with the app closed, start the app, and confirm a new token is generated and the old one no longer works.
 
 ## 14. Uninstall
@@ -230,6 +233,13 @@ Needs two releases: install the **older** release artifact first, then make the 
 - [ ] **Offline**: with no network, **Check now** shows "Could not reach GitHub" without hanging, and the automatic check stays silent.
 - [ ] **Not installable**: on a `.deb` / `.rpm` install the page explains that the package manager owns the files and offers **Open release page** (or, when the release carries a package for it, installs it after an administrator prompt); from a mounted macOS disk image it explains moving the app to Applications.
 - [ ] **No permission**: install the app in a folder you cannot write to (for example a system location as a standard user) and confirm the error says the app cannot replace itself, not a raw error.
+
+### 15a. Updates of the Tailscale client
+
+- [ ] The Updates page names the right package manager for how Tailscale was installed, and the installed version equals `tailscale version`.
+- [ ] macOS with the App Store or downloaded app: opening the page does **not** open the Tailscale window, and the page says how to update instead of offering a button.
+- [ ] With an older client from APT, DNF, Zypper, Homebrew (formula) or winget: **Update** asks for approval, then the page shows the new version.
+- [ ] Dismiss the administrator prompt: the message says nothing was changed.
 
 ## 16. Sharing (Tailscale Serve and Funnel)
 
