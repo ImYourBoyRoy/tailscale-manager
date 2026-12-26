@@ -540,6 +540,20 @@ pub(crate) fn tool_definitions() -> Value {
             true,
         ),
         tool(
+            "get_metrics",
+            "Traffic counters since the Tailscale service started: bytes per path (direct or relayed) and dropped packets. Useful when a connection is slow: a high relayed share means devices cannot reach each other directly.",
+            json!({}),
+            &[],
+            true,
+        ),
+        tool(
+            "list_drive_shares",
+            "Folders this device shares with the tailnet (Taildrive), or why it cannot share any. Sharing a folder is done by the person in the app.",
+            json!({}),
+            &[],
+            true,
+        ),
+        tool(
             "dns_query",
             "Look up a name through Tailscale's DNS resolver (tailscale dns query): response code, resolvers used and answers. Read-only.",
             json!({
@@ -766,6 +780,10 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
         "get_dns_status" => TailscaleCli::dns_status(None, &state.logger)
             .await
             .map(|s| json_of(&s)),
+        "get_metrics" => crate::metrics::read(None, &state.logger).await.map(|m| json_of(&m)),
+        "list_drive_shares" => crate::drive::view(None, &state.logger)
+            .await
+            .map(|v| json_of(&json!({ "availability": v.availability, "shares": v.shares, "can_open_others": v.can_open, "address": v.address }))),
         "dns_query" => {
             let name = required_str(args, "name")?;
             let record_type = args.get("type").and_then(|v| v.as_str());

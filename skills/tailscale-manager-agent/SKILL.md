@@ -28,7 +28,7 @@ person keeps the dangerous buttons. Everything below is what the tools do today.
 Results come as text and as structured data; lists are under `items` there.
 
 Read-only (safe to call freely): `get_status`, `list_peers(online_only?, search?)` (use these on a large tailnet), `list_accounts`, `get_prefs`, `list_routes`,
-`whois(target)`, `ping(target)`, `run_netcheck`, `get_dns_status`, `dns_query(name, type?)`, `suggest_exit_node`,
+`whois(target)`, `ping(target)`, `run_netcheck`, `get_metrics` (direct or relayed traffic), `list_drive_shares`, `get_dns_status`, `dns_query(name, type?)`, `suggest_exit_node`,
 `get_serve_status`, `get_serve_config`, `run_diagnostics`, `get_derp_regions`, `get_lock_status`, `get_logs(limit?)`.
 Admin API reads (need the person to enable "read" for the account): `list_admin_devices(account?)`,
 `get_policy(account?)`, `validate_policy(account?, policy)`.

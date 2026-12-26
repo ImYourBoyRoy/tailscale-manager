@@ -7,8 +7,10 @@
   import { toasts } from '../state/toast.svelte';
   import { errorMessage, serveAdd, serveGet, serveRemove, serveReset, serveSetFunnel } from '../tauriApi';
   import type { BackendScheme, ServeAddRequest, ServeEntry, ServeEntryRef, ServeMode, ServeView } from '../types';
+  import CertCard from '../ui/CertCard.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
   import Dialog from '../ui/Dialog.svelte';
+  import DriveCard from '../ui/DriveCard.svelte';
   import Menu from '../ui/Menu.svelte';
   import PageHeader from '../ui/PageHeader.svelte';
   import Toggle from '../ui/Toggle.svelte';
@@ -129,7 +131,7 @@
 </script>
 
 <div class="page">
-  <PageHeader title="Sharing" subtitle="Share a service running on this device with your other devices (Tailscale Serve), and optionally with the internet (Funnel).">
+  <PageHeader title="Sharing" subtitle="Share services (Serve) and folders with your other devices, and optionally a service with the internet (Funnel).">
     {#snippet actions()}
       <button class="btn" onclick={load} disabled={loading || busy}><RefreshCw size={14} /> Refresh</button>
       <button class="btn danger-outline" onclick={() => (resetOpen = true)} disabled={busy || removable.length === 0}><Trash2 size={14} /> Reset all…</button>
@@ -226,6 +228,10 @@
   </section>
 
   <p class="hint">Only services on this device (localhost, 127.0.0.1, [::1]) can be shared. Tailnet access still follows your access controls. This page lists everything <span class="mono">tailscale serve</span> reports, including entries you made with the command line.</p>
+
+  <DriveCard />
+
+  <CertCard />
 </div>
 
 <!-- Add -->

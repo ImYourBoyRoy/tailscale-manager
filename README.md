@@ -34,8 +34,9 @@ All screenshots use a fictional tailnet.
 - **Devices**: sortable, searchable table with connection path, traffic, last handshake and key expiry. Per-device details, latency ping (direct or relayed), Taildrop (send by dropping files onto the window; **receive** the inbox into Downloads), copy IP / MagicDNS name.
 - **Exit nodes**: one-click use / stop, "suggest best node" (Tailscale's own recommendation), location, local-network access toggle.
 - **Settings**: toggles read the *live* preferences (`tailscale debug prefs`) and apply instantly with `tailscale set`: DNS, accept subnet routes, shields up, SSH, exit-node advertising, advertised subnet routes, web client, auto-update, hostname. Serve / Funnel / Tailnet Lock status.
-- **Network**: UDP / IPv4 / IPv6 / NAT diagnostics and relay latency with real region names from the live DERP map. A **DNS** card shows whether this device uses Tailscale DNS, MagicDNS and its suffix, resolvers, split-DNS routes, fallback resolvers and search domains (from `tailscale dns status`), plus a small tester that looks up a name through Tailscale's resolver (`tailscale dns query`). Both are read-only; if a future client prints a format the app does not recognise, the card shows the raw text instead of failing.
+- **Network**: UDP / IPv4 / IPv6 / NAT diagnostics and relay latency with real region names from the live DERP map. A **DNS** card shows whether this device uses Tailscale DNS, MagicDNS and its suffix, resolvers, split-DNS routes, fallback resolvers and search domains (from `tailscale dns status`), plus a small tester that looks up a name through Tailscale's resolver (`tailscale dns query`). Both are read-only; if a future client prints a format the app does not recognise, the card shows the raw text instead of failing. A **Traffic** card shows how much went directly or through a relay, and what was dropped.
 - **Sharing** (see [below](#sharing-serve-and-funnel)): list, add and remove what this device shares with Tailscale Serve, reset everything, and (with a confirmation that names the public address) switch Funnel for an entry.
+- **Shared folders** (Taildrive) and **HTTPS certificates**, also on the Sharing page: share, rename and stop sharing folders, and save a browser-trusted certificate for this device's tailnet name (see [below](#shared-folders-and-certificates)).
 - **Multiple accounts**: stay signed in to several Tailscale accounts and switch between them in one click (top-bar menu or the Accounts page). Add an account without signing out of the current one, give accounts friendly names, remove or sign out. Tailscale connects **one account at a time**; Tailscale itself remembers each sign-in, so switching never asks for a password. The Devices page can show **all accounts** side by side: the connected account live, the others from a snapshot taken while they were active (clearly marked, with its age).
 - **Live view of other accounts** (optional): to see another account's devices live without switching to it, you create a **read-only** credential yourself in that account's admin console (an API access token, or an OAuth client with only the `devices:core:read` scope) and paste it in the Accounts page. It is checked against the Tailscale API and stored only in your operating system's keychain; `accounts.json` records just an on/off flag. Without a credential the other accounts keep showing snapshots. This feature has not yet been tested on real hardware.
 - **Custom control server (Headscale and similar)**: **Add account → Advanced: control server** signs in with `tailscale login --login-server=<url>`. See [Headscale / custom control server](#headscale--custom-control-server) for what is and is not supported.
@@ -141,6 +142,7 @@ The same program answers in a terminal, without opening the window. These comman
 | `tailscale-manager devices` | Every other device: address, direct or relayed, key expiry, role. `--online` leaves out the rest |
 | `tailscale-manager ping <device>` | Latency, and whether the path is direct or relayed |
 | `tailscale-manager accounts` | Accounts signed in on this device (`*` marks the connected one) |
+| `tailscale-manager traffic` | Bytes sent directly and through relays since the Tailscale service started, and dropped packets |
 | `tailscale-manager doctor` | The setup check, with the fix for each problem |
 | `tailscale-manager mcp` | The MCP server on stdin/stdout (same as `--mcp-stdio`) |
 
@@ -181,6 +183,13 @@ The **Sharing** page edits what `tailscale serve` shares. It reads `tailscale se
 - Entries owned by a running foreground `tailscale serve` session, and Tailscale Services, are listed (or counted) but not edited.
 
 Verification status: the parser and every rule are unit-tested with fixture JSON, and the whole flow is tested against a stand-in `tailscale` script. See the [CHANGELOG](CHANGELOG.md) for what was run against the real CLI; Funnel has not been run for real.
+
+
+### Shared folders and certificates
+
+**Shared folders** use Tailscale's Taildrive, which Tailscale still labels alpha. Your tailnet's policy has to allow it (`drive:share` to share, `drive:access` to open); until then the card shows what an admin adds. A share works with the file permissions of the user who created it, so the app never runs these commands as administrator, and it refuses to share a whole disk or everyone's home folders. Tailscale replaces a share when its name is used again; the app refuses that. On a Mac the Tailscale app manages shared folders itself.
+
+**HTTPS certificate** saves the certificate and private key that `tailscale cert` provides, for a web server you run yourself. Tailscale writes the files, so the key never passes through this app or its debug log. HTTPS must be on for the tailnet, the name appears in public certificate logs, and certificates last 90 days. Agents can neither share folders nor get certificates.
 
 ## Security
 
@@ -229,7 +238,7 @@ claude mcp add tailscale -- <path to tailscale-manager> --mcp-stdio
 
 Tools (the list comes from the server itself, so the AI agents page always matches it):
 
-- Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_serve_config`, `get_dns_status`, `dns_query` (name, optional record type), `suggest_exit_node`, `run_netcheck`, `run_diagnostics`, `get_derp_regions`, `get_lock_status`, `get_logs`, and, when admin access is enabled for an account, `list_admin_devices`, `get_policy` and `validate_policy`.
+- Read-only: `get_status`, `list_peers`, `get_metrics`, `list_drive_shares`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_serve_config`, `get_dns_status`, `dns_query` (name, optional record type), `suggest_exit_node`, `run_netcheck`, `run_diagnostics`, `get_derp_regions`, `get_lock_status`, `get_logs`, and, when admin access is enabled for an account, `list_admin_devices`, `get_policy` and `validate_policy`.
 - Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy`, `serve_remove` and `send_file` (off until you allow it), plus `approve_routes` and `propose_policy` (admin access, see below).
 
 ### What agents are told, and what you control

@@ -5,6 +5,11 @@
  */
 
 import type {
+  CertView,
+  ClientMetrics,
+  DriveShare,
+  DriveView,
+  SavedCert,
   AgentActivityEntry,
   AgentControls,
   AgentSkillStatus,
@@ -549,6 +554,8 @@ export function mockMcpTools(): McpTool[] {
     { name: 'list_admin_devices', description: 'Devices read through the Tailscale API with the admin credential: advertised versus approved subnet routes, tags, authorization. Needs "read" turned on for the account.', inputSchema: { properties: { account: { type: 'string' } } }, annotations: read },
     { name: 'get_policy', description: "The tailnet's policy file as text, plus its ETag. Needs \"read\" turned on for the account.", inputSchema: { properties: { account: { type: 'string' } } }, annotations: read },
     { name: 'validate_policy', description: 'Ask Tailscale whether a policy is valid, without changing anything.', inputSchema: { properties: { policy: { type: 'string' }, account: { type: 'string' } }, required: ['policy'] }, annotations: read },
+    { name: 'get_metrics', description: 'Traffic counters since the Tailscale service started: bytes per path (direct or relayed) and dropped packets.', annotations: read },
+    { name: 'list_drive_shares', description: 'Folders this device shares with the tailnet (Taildrive), or why it cannot share any.', annotations: read },
     { name: 'send_file', description: "WRITE: send one file from this computer to another device on the tailnet (Taildrop). Off until the person switches it on in the app.", inputSchema: { properties: { path: { type: 'string' }, target: { type: 'string' } }, required: ['path', 'target'] }, annotations: write },
     { name: 'approve_routes', description: 'WRITE: approve subnet routes or an exit-node offer that a device currently advertises. Anything it does not advertise is refused.', inputSchema: { properties: { device: { type: 'string' }, routes: { type: 'array' }, account: { type: 'string' } }, required: ['device', 'routes'] }, annotations: write },
     { name: 'propose_policy', description: 'WRITE: file a policy change as PENDING. It is NOT applied: a person approves it in the app window.', inputSchema: { properties: { policy: { type: 'string' }, note: { type: 'string' }, account: { type: 'string' } }, required: ['policy'] }, annotations: write }
@@ -611,6 +618,58 @@ export const mockBugReport = (diagnose: boolean): BugReport => ({
   id: 'BUG-0000000000000000000000000000000000000000000000000000000000000000-20260101000000Z-00000000example',
   diagnose
 });
+
+// ----- Traffic, shared folders, certificates. The real rules live in metrics.rs, drive.rs and certs.rs. -----
+
+export const mockClientMetrics = (): ClientMetrics => ({
+  rx_bytes: 4_479_635_467,
+  tx_bytes: 2_975_799_480,
+  direct_percent: 96.4,
+  paths: [
+    { path: 'direct_ipv4', label: 'Direct (IPv4)', relayed: false, rx_bytes: 4_310_000_000, tx_bytes: 2_876_000_000, percent: 96.4 },
+    { path: 'derp', label: 'Tailscale relay (DERP)', relayed: true, rx_bytes: 169_635_467, tx_bytes: 99_799_480, percent: 3.6 }
+  ],
+  dropped: [
+    { direction: 'out', reason: 'multicast', packets: 87_524, harmless: true },
+    { direction: 'out', reason: 'error', packets: 105, harmless: false }
+  ],
+  health_warnings: 0,
+  advertised_routes: 0,
+  approved_routes: 0
+});
+
+let driveShares: DriveShare[] = [
+  { name: 'documents', path: '/home/alex/Documents', run_as: 'alex' },
+  { name: 'photos', path: '/home/alex/Pictures', run_as: 'alex' }
+];
+// `?drive=off` in the preview's address shows the state before the tailnet policy allows shared folders.
+const driveOff = () => new URLSearchParams(window.location.search).get('drive') === 'off';
+const driveSnapshot = (notice: string | null = null): DriveView => ({
+  availability: driveOff() ? 'not_allowed' : 'ready',
+  shares: driveOff() ? [] : driveShares.map((s) => ({ ...s })),
+  can_open: !driveOff(),
+  address: 'http://100.100.100.100:8080',
+  policy_example: '"nodeAttrs": [\n  {\n    "target": ["autogroup:member"],\n    "attr": ["drive:share", "drive:access"]\n  }\n],\n"grants": [\n  {\n    "src": ["autogroup:member"],\n    "dst": ["autogroup:self"],\n    "app": {\n      "tailscale.com/cap/drive": [{ "shares": ["*"], "access": "rw" }]\n    }\n  }\n]',
+  notice
+});
+export const mockDriveGet = (): DriveView => driveSnapshot();
+export const mockDriveShare = (name: string, path: string): DriveView => {
+  const n = name.trim().toLowerCase();
+  if (driveShares.some((s) => s.name === n)) throw `'${n}' is already shared. (browser preview)`;
+  driveShares = [...driveShares, { name: n, path, run_as: 'alex' }].sort((a, b) => a.name.localeCompare(b.name));
+  return driveSnapshot(`Sharing ${path} as '${n}'.`);
+};
+export const mockDriveRename = (oldName: string, newName: string): DriveView => {
+  driveShares = driveShares.map((s) => (s.name === oldName ? { ...s, name: newName.trim().toLowerCase() } : s));
+  return driveSnapshot(`'${oldName}' is now called '${newName}'.`);
+};
+export const mockDriveUnshare = (name: string): DriveView => {
+  driveShares = driveShares.filter((s) => s.name !== name);
+  return driveSnapshot(`Stopped sharing '${name}'.`);
+};
+
+export const mockCertGet = (): CertView => ({ domains: [`workstation.${SUFFIX}`], connected: true });
+export const mockCertSave = (domain: string, folder: string): SavedCert => ({ cert_file: `${folder}/${domain}.crt`, key_file: `${folder}/${domain}.key` });
 
 // ----- Sharing (Serve / Funnel): a small stateful stand-in. The real rules live in serve.rs. -----
 
