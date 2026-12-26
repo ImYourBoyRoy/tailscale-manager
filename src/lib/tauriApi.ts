@@ -395,7 +395,7 @@ export async function getAgentControls(): Promise<AgentControls> {
 }
 
 export async function setAgentControls(controls: AgentControls): Promise<AgentControls> {
-  if (isTauri()) return invoke<AgentControls>('set_agent_controls', { readOnly: controls.read_only, disabledTools: controls.disabled_tools });
+  if (isTauri()) return invoke<AgentControls>('set_agent_controls', { readOnly: controls.read_only, disabledTools: controls.disabled_tools, enabledTools: controls.enabled_tools });
   return (await mock()).mockSetAgentControls(controls);
 }
 

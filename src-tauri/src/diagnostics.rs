@@ -259,6 +259,19 @@ pub fn worst(checks: &[Check]) -> CheckState {
         .unwrap_or(CheckState::Ok)
 }
 
+/// The setup check from a process that has no window (`doctor`, an agent's own `--mcp-stdio` server). It leaves out
+/// the two checks only the window can answer, instead of reporting them as problems.
+pub async fn run_headless(logger: &DebugLogger) -> Diagnostics {
+    without(run(None, logger, ListenStatus::default(), None).await, &["mcp", "keychain"])
+}
+
+/// The same result without some checks; the overall state follows what remains.
+pub fn without(mut d: Diagnostics, ids: &[&str]) -> Diagnostics {
+    d.checks.retain(|c| !ids.contains(&c.id.as_str()));
+    d.overall = worst(&d.checks);
+    d
+}
+
 pub async fn run(app: Option<&AppHandle>, logger: &DebugLogger, mcp: ListenStatus, keychain_error: Option<String>) -> Diagnostics {
     let cli_path = TailscaleCli::get_binary_path();
     let version = match new_command(&cli_path).arg("version").output().await {
@@ -313,6 +326,17 @@ mod tests {
         assert_eq!(parse_version("1.96.2-t0000000-g0000000"), Some((1, 96, 2)));
         assert_eq!(parse_version("1.60"), Some((1, 60, 0)));
         assert_eq!(parse_version("garbage"), None);
+    }
+
+    #[test]
+    fn a_process_without_a_window_does_not_report_the_agent_server_as_a_problem() {
+        let mut p = probe(Ok("1.104.7"), Ok("Running"));
+        p.mcp = ListenStatus::default();
+        let d = assemble(&p);
+        assert_eq!(d.overall, CheckState::Warn);
+        let d = without(d, &["mcp", "keychain"]);
+        assert!(d.checks.iter().all(|c| c.id != "mcp" && c.id != "keychain"));
+        assert_ne!(d.overall, CheckState::Warn);
     }
 
     #[test]

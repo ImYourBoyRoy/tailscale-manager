@@ -6,12 +6,17 @@
 
 import type { AgentActivityEntry, AgentControls } from './types';
 
-/** A tool is allowed unless it is switched off. (Read-only mode hides write tools separately.) */
-export const toolEnabled = (c: AgentControls, name: string): boolean => !c.disabled_tools.includes(name);
+/** A tool is allowed unless it is switched off; an opt-in tool only when it is switched on. (Read-only mode hides write tools separately.) */
+export const toolEnabled = (c: AgentControls, name: string): boolean =>
+  !c.disabled_tools.includes(name) && (!c.opt_in_tools.includes(name) || c.enabled_tools.includes(name));
 
 /** The controls with one tool switched on or off; the list stays sorted and free of duplicates. */
 export function setToolEnabled(c: AgentControls, name: string, enabled: boolean): AgentControls {
   const rest = c.disabled_tools.filter((t) => t !== name);
+  if (c.opt_in_tools.includes(name)) {
+    const others = c.enabled_tools.filter((t) => t !== name);
+    return { ...c, disabled_tools: rest, enabled_tools: enabled ? [...others, name].sort() : others };
+  }
   return { ...c, disabled_tools: enabled ? rest : [...rest, name].sort() };
 }
 

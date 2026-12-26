@@ -14,7 +14,7 @@ A fast, native-feeling desktop app that shows what Tailscale's own UI doesn't: *
 
 **Status:** actively developed. It has been partly tested by hand on Linux; macOS and Windows are built and unit-tested in CI but have had no hands-on testing yet. [What has been tested](docs/SUPPORT_MATRIX.md) is listed honestly, and reports are welcome.
 
-**Contents:** [Install](#install) · [Features](#features) · [Troubleshooting](#troubleshooting) · [Sharing](#sharing-serve-and-funnel) · [AI agents and security](#security) · [Admin access](#admin-access) · [Headscale](#headscale--custom-control-server) · [Build from source](#build-from-source) · [Development](#development) · [Changelog](CHANGELOG.md)
+**Contents:** [Install](#install) · [Features](#features) · [Command line](#command-line) · [Troubleshooting](#troubleshooting) · [Sharing](#sharing-serve-and-funnel) · [AI agents and security](#security) · [Admin access](#admin-access) · [Headscale](#headscale--custom-control-server) · [Build from source](#build-from-source) · [Development](#development) · [Changelog](CHANGELOG.md)
 
 ## Screenshots
 
@@ -48,7 +48,8 @@ All screenshots use a fictional tailnet.
 - **Tray / menu bar** with a status-aware icon (connected, off, needs attention), tooltip, and a menu to connect / disconnect, pick or stop an exit node (suggested node first), copy this device's IP, receive waiting Taildrop files and switch account. Optional launch at login, start in the tray and close to tray (Settings → This app). A second launch just focuses the running window.
 - **Desktop notifications** (all configurable): a key about to expire, Tailscale connecting / disconnecting, the exit node going offline, optionally devices coming and going. One shared background monitor polls Tailscale (fast while the window is visible, slow in the tray), so nothing else hits the CLI.
 - Light and dark themes that follow your OS. Keyboard: `Ctrl/⌘ K` command palette, `Ctrl/⌘ 1–9` and `0` switch pages, `/` searches devices, ``Ctrl/⌘ ` `` toggles the debug console.
-- **AI agents**: local MCP server over HTTP with bearer-token auth, or headless over stdio with `tailscale-manager --mcp-stdio` (see [Security](#security)).
+- **AI agents**: local MCP server over HTTP with bearer-token auth, or headless over stdio with `tailscale-manager --mcp-stdio` (see [Security](#security)). Tools return structured data, describe its shape, and say which ones can disrupt a connection.
+- **Command line**: `status`, `devices`, `ping`, `accounts` and `doctor` for terminals and scripts, with `--json` (see [Command line](#command-line)).
 
 ## Headscale / custom control server
 
@@ -130,9 +131,30 @@ npm run build:app      # single release binary at ./app/tailscale-manager
 
 `npm run dev` serves the UI alone in a browser with a **fictional tailnet** (no Tailscale needed), which is handy for UI work.
 
+## Command line
+
+The same program answers in a terminal, without opening the window. These commands only read; use Tailscale's own `tailscale` command, or the app, to change things.
+
+| Command | Shows |
+| --- | --- |
+| `tailscale-manager status` | This device, its tailnet, exit node, and warnings such as keys about to expire |
+| `tailscale-manager devices` | Every other device: address, direct or relayed, key expiry, role. `--online` leaves out the rest |
+| `tailscale-manager ping <device>` | Latency, and whether the path is direct or relayed |
+| `tailscale-manager accounts` | Accounts signed in on this device (`*` marks the connected one) |
+| `tailscale-manager doctor` | The setup check, with the fix for each problem |
+| `tailscale-manager mcp` | The MCP server on stdin/stdout (same as `--mcp-stdio`) |
+
+Add `--json` for scripts. Exit codes: `0` fine, `1` failed or something needs attention (not connected, no reply, a problem found by `doctor`), `2` wrong usage.
+
+```bash
+tailscale-manager devices --online --json | jq -r '.[] | select(.path == "relay") | .name'
+```
+
+On Windows the app is not a console program, so a terminal does not wait for it: the prompt may appear before the output. In PowerShell, `& tailscale-manager.exe status | Out-Host` waits.
+
 ## Troubleshooting
 
-Start with **Updates → Setup check**: it names the problem and the fix. The **debug console** (``Ctrl/⌘ ` ``) shows every command the app ran and what came back.
+Start with **Updates → Setup check**, or `tailscale-manager doctor` in a terminal: it names the problem and the fix. The **debug console** (``Ctrl/⌘ ` ``) shows every command the app ran and what came back.
 
 | What you see | What to do |
 | --- | --- |
@@ -208,7 +230,7 @@ claude mcp add tailscale -- <path to tailscale-manager> --mcp-stdio
 Tools (the list comes from the server itself, so the AI agents page always matches it):
 
 - Read-only: `get_status`, `list_peers`, `list_accounts`, `get_prefs`, `list_routes`, `whois`, `ping`, `get_serve_status`, `get_serve_config`, `get_dns_status`, `dns_query` (name, optional record type), `suggest_exit_node`, `run_netcheck`, `run_diagnostics`, `get_derp_regions`, `get_lock_status`, `get_logs`, and, when admin access is enabled for an account, `list_admin_devices`, `get_policy` and `validate_policy`.
-- Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy` and `serve_remove`, plus `approve_routes` and `propose_policy` (admin access, see below).
+- Change state: `connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`, `serve_proxy`, `serve_remove` and `send_file` (off until you allow it), plus `approve_routes` and `propose_policy` (admin access, see below).
 
 ### What agents are told, and what you control
 
@@ -219,13 +241,13 @@ Beyond the tool list the server sends agents its own guidance, so a client that 
 - **Prompts** (`prompts/list`, `prompts/get`): ready-made workflows with validated arguments: `diagnose_connectivity`, `advertise_subnet_route`, `use_exit_node`, `share_local_service` and `review_policy_change`.
 - **A skill** that teaches the same guide to your agent: **AI agents, Teach your agent** installs it to `~/.claude/skills/tailscale-manager-agent/` (Claude Code) or `~/.agents/skills/tailscale-manager-agent/` (other agents). The source is `skills/tailscale-manager-agent/SKILL.md`; the app embeds it, so the page, the server and the skill never disagree.
 
-On the **AI agents** page you decide what agents may do. **Read-only mode** hides every tool that changes state and refuses it if called; a switch beside each tool turns single tools off. Rust enforces both on every request, from HTTP and from `--mcp-stdio` alike (the choice lives in `agent-controls.json` in the app data folder). **Recent activity** lists what agents did: tool, time and outcome. Only argument *names* are kept, never values or results (`agent-activity.jsonl`, owner-only, newest 300 kept). Calls made with the in-app tester are not counted as agent activity.
+On the **AI agents** page you decide what agents may do. **Read-only mode** hides every tool that changes state and refuses it if called; a switch beside each tool turns single tools off. **Sending files** (`send_file`, Taildrop) can move data off your computer, so it is off until you switch it on in the tools table; even then an agent can send only regular files from your home folder, never hidden files or app data, up to 256 MB. Rust enforces all of this on every request, from HTTP and from `--mcp-stdio` alike (the choice lives in `agent-controls.json` in the app data folder). **Recent activity** lists what agents did: tool, time and outcome. Only argument *names* are kept, never values or results (`agent-activity.jsonl`, owner-only, newest 300 kept). Calls made with the in-app tester are not counted as agent activity.
 
 **These controls are a guard rail, not a sandbox.** They stop a well-behaved or mistaken agent from using a tool you switched off. An agent that can run commands as you can still call `tailscale` directly or edit the settings file. While the window is open it keeps its own copy, puts it back if the file is edited, and lists "Settings changed outside the app" under Recent activity; a `--mcp-stdio` process started by the agent's own client cannot be protected that way. To hold back an agent you do not trust, keep it away from your shell, run it as another user or in a sandbox, and limit it with your tailnet's access rules (see [SECURITY.md](SECURITY.md)).
 
 `serve_proxy` shares a **local** service (`localhost`, `127.0.0.1` or `[::1]` only) with your tailnet and `serve_remove` stops sharing one entry; `get_serve_config` lists the entries as structured data. Agents cannot turn on Funnel (public internet access), cannot reset everything, cannot overwrite an existing entry, and cannot touch an entry or port that is already public: those are done in the app (see [Sharing](#sharing-serve-and-funnel)).
 
-`set_prefs` changes only a short allow-list on this device: `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes` (the complete list of ranges to advertise; `[]` clears them, and an existing exit-node offer is kept). SSH, the web client, the hostname and update settings are not available to agents. Ranges are validated first (for example `192.168.1.5/24` is refused with the correct network address), the settings are read back afterwards, and anything that did not stick is reported. Routes offered with `set_prefs` still have to be approved: by you in the admin console or the Devices page, or by an agent with `approve_routes` when admin access is on (next section).
+`set_prefs` changes only a short allow-list on this device: `accept_routes`, `accept_dns`, `advertise_exit_node`, `exit_node_allow_lan_access`, `shields_up` and `subnet_routes` (the complete list of ranges to advertise; `[]` clears them, and an existing exit-node offer is kept). SSH, the web client, the hostname and update settings are not available to agents, through `connect` either. Ranges are validated first (for example `192.168.1.5/24` is refused with the correct network address), the settings are read back afterwards, and anything that did not stick is reported. Routes offered with `set_prefs` still have to be approved: by you in the admin console or the Devices page, or by an agent with `approve_routes` when admin access is on (next section).
 
 ### Admin access
 

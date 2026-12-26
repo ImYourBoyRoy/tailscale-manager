@@ -1,14 +1,17 @@
 // ./src-tauri/src/agent_tools.rs
 /*
- * Pure logic behind the MCP preference and route tools (no I/O, no Tauri types), so every rule is
+ * Logic behind the MCP preference, route, device-list and file tools (no Tailscale calls; only the file check
+ * looks at the disk), so every rule is
  * unit tested: which settings an agent may change, how requested subnet routes are validated and
  * merged with an existing exit-node offer, what to read back afterwards, and how preferences and
  * routes are presented. `mcp_server.rs` only does the CLI calls around these functions.
  */
 
-use crate::tailscale::{TailscalePrefs, TailscaleSetOptions, TailscaleStatus};
+use crate::tailscale::{TailscalePeer, TailscalePrefs, TailscaleSetOptions, TailscaleStatus};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::Path;
 
 /// The two routes that together mean "this device offers itself as an exit node".
 const EXIT_ROUTES: [&str; 2] = ["0.0.0.0/0", "::/0"];
@@ -213,6 +216,69 @@ pub fn mismatches(intent: &Intent, after: &TailscalePrefs) -> Vec<String> {
     out
 }
 
+/// The peers an agent asked for: all of them, or those that are online and whose name, address, OS or tag matches.
+pub fn filter_peers(peers: HashMap<String, TailscalePeer>, online_only: bool, search: &str) -> HashMap<String, TailscalePeer> {
+    let needle = search.trim().to_lowercase();
+    let hit = |s: &str| s.to_lowercase().contains(&needle);
+    peers
+        .into_iter()
+        .filter(|(_, p)| !online_only || p.online == Some(true))
+        .filter(|(_, p)| {
+            needle.is_empty()
+                || hit(&p.host_name)
+                || hit(&p.dns_name)
+                || hit(&p.os)
+                || p.tailscale_ips.iter().flatten().any(|ip| hit(ip))
+                || p.tags.iter().flatten().any(|t| hit(t))
+        })
+        .collect()
+}
+
+/// The largest file an agent may send.
+const MAX_SEND_BYTES: u64 = 256 * 1024 * 1024;
+
+/// A file that passed `sendable_file`.
+#[derive(Debug)]
+pub struct SendableFile {
+    pub path: String,
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// Whether an agent may send this file: a regular file in the person's home folder, reached through no hidden or
+/// app-data folder (that is where keys, tokens and browser profiles live). Links are followed first, so a link
+/// cannot lead out. A guard against mistakes, like the other agent rules, not a sandbox.
+pub fn sendable_file(path: &str, home: Option<&Path>) -> Result<SendableFile, String> {
+    let asked = Path::new(path);
+    if !asked.is_absolute() {
+        return Err("Give the full path of the file.".to_string());
+    }
+    let home = home.and_then(|h| h.canonicalize().ok()).ok_or("The home folder could not be found, so no file can be sent.")?;
+    let real = asked.canonicalize().map_err(|_| "That file does not exist or cannot be read.".to_string())?;
+    let inside = real.strip_prefix(&home).map_err(|_| "Only files inside the person's home folder can be sent.".to_string())?;
+    let private = inside.components().any(|c| {
+        let part = c.as_os_str().to_string_lossy();
+        part.starts_with('.') || part.eq_ignore_ascii_case("AppData") || (cfg!(target_os = "macos") && part.eq_ignore_ascii_case("Library"))
+    });
+    if private {
+        return Err("Hidden files and app data cannot be sent by an agent. The person can send it in the app.".to_string());
+    }
+    let meta = std::fs::metadata(&real).map_err(|_| "That file cannot be read.".to_string())?;
+    if !meta.is_file() {
+        return Err("Only a single regular file can be sent, not a folder.".to_string());
+    }
+    if meta.len() > MAX_SEND_BYTES {
+        return Err("Files over 256 MB cannot be sent by an agent. The person can send it in the app.".to_string());
+    }
+    let text = real.to_str().ok_or("The file's path has characters that cannot be passed on.")?;
+    Ok(SendableFile {
+        // Windows spells a resolved path `\\?\C:\...`, which not every program accepts.
+        path: text.strip_prefix(r"\\?\").unwrap_or(text).to_string(),
+        name: real.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+        bytes: meta.len(),
+    })
+}
+
 /// This device's preferences in plain terms (no key material is ever in `TailscalePrefs`).
 pub fn prefs_view(prefs: &TailscalePrefs) -> Value {
     let (subnets, exit) = split_routes(prefs.advertise_routes.as_deref().unwrap_or(&[]));
@@ -274,6 +340,45 @@ pub fn routes_view(status: &TailscaleStatus, prefs: &TailscalePrefs) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn peers_can_be_narrowed_down() {
+        let peers = crate::insights::tests::status("Running", None, true).peer.unwrap();
+        assert_eq!(filter_peers(peers.clone(), false, "").len(), 4);
+        assert_eq!(filter_peers(peers.clone(), true, "").len(), 3);
+        assert_eq!(filter_peers(peers.clone(), false, "RELAY").len(), 1);
+        assert_eq!(filter_peers(peers.clone(), true, "windows").len(), 0, "both conditions apply");
+    }
+
+    #[test]
+    fn only_ordinary_files_in_the_home_folder_can_be_sent() {
+        use std::path::PathBuf;
+        let root = std::env::temp_dir().join(format!("tsm-send-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join("docs")).unwrap();
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        std::fs::create_dir_all(home.join("AppData")).unwrap();
+        for f in ["home/docs/a b.txt", "home/.ssh/id", "home/.env", "home/AppData/x", "outside.txt"] {
+            std::fs::write(root.join(f), "hey").unwrap();
+        }
+        let send = |p: PathBuf| sendable_file(p.to_str().unwrap(), Some(&home));
+        let ok = send(home.join("docs").join("a b.txt")).unwrap();
+        assert_eq!((ok.name.as_str(), ok.bytes), ("a b.txt", 3));
+        assert!(!ok.path.starts_with(r"\\?\"), "{}", ok.path);
+        for (bad, why) in [(home.join(".ssh/id"), "Hidden"), (home.join(".env"), "Hidden"), (home.join("AppData/x"), "Hidden"), (root.join("outside.txt"), "home folder"), (home.join("docs/../../outside.txt"), "home folder"), (home.join("docs"), "regular file"), (home.join("nope"), "does not exist")] {
+            let e = send(bad.clone()).unwrap_err();
+            assert!(e.contains(why), "{}: {e}", bad.display());
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(home.join(".ssh/id"), home.join("docs/link")).unwrap();
+            assert!(send(home.join("docs/link")).unwrap_err().contains("Hidden"), "a link does not get around the rule");
+        }
+        assert!(sendable_file("docs/a.txt", Some(&home)).unwrap_err().contains("full path"));
+        assert!(sendable_file(root.to_str().unwrap(), None).unwrap_err().contains("home folder"));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     fn prefs(v: Value) -> TailscalePrefs {
         serde_json::from_value(v).unwrap()

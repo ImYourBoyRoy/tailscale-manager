@@ -208,6 +208,8 @@ curl -s -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
 - [ ] Occupy port 46382 before starting the app (for example `python3 -m http.server 46382 --bind 127.0.0.1`): the page says it is not listening. Stop the other program: within about 10 seconds it listens, without a restart.
 - [ ] **Replace** the token on the AI agents page: a client with the old token gets 401, one with the new token works.
 - [ ] Run each command shown on the AI agents page as copied, in the system's default terminal (PowerShell on Windows).
+- [ ] In a terminal, `status`, `devices`, `ping <device>`, `accounts` and `doctor` print the same facts as the window, and no window opens. On Windows try both PowerShell and Command Prompt.
+- [ ] `send_file` is missing from an agent's tool list. Allow it on the AI agents page: a file from Downloads arrives on the other device, and a file under `.ssh` is refused.
 - [ ] Delete the token file with the app closed, start the app, and confirm a new token is generated and the old one no longer works.
 
 ## 14. Uninstall

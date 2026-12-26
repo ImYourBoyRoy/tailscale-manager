@@ -549,6 +549,7 @@ export function mockMcpTools(): McpTool[] {
     { name: 'list_admin_devices', description: 'Devices read through the Tailscale API with the admin credential: advertised versus approved subnet routes, tags, authorization. Needs "read" turned on for the account.', inputSchema: { properties: { account: { type: 'string' } } }, annotations: read },
     { name: 'get_policy', description: "The tailnet's policy file as text, plus its ETag. Needs \"read\" turned on for the account.", inputSchema: { properties: { account: { type: 'string' } } }, annotations: read },
     { name: 'validate_policy', description: 'Ask Tailscale whether a policy is valid, without changing anything.', inputSchema: { properties: { policy: { type: 'string' }, account: { type: 'string' } }, required: ['policy'] }, annotations: read },
+    { name: 'send_file', description: "WRITE: send one file from this computer to another device on the tailnet (Taildrop). Off until the person switches it on in the app.", inputSchema: { properties: { path: { type: 'string' }, target: { type: 'string' } }, required: ['path', 'target'] }, annotations: write },
     { name: 'approve_routes', description: 'WRITE: approve subnet routes or an exit-node offer that a device currently advertises. Anything it does not advertise is refused.', inputSchema: { properties: { device: { type: 'string' }, routes: { type: 'array' }, account: { type: 'string' } }, required: ['device', 'routes'] }, annotations: write },
     { name: 'propose_policy', description: 'WRITE: file a policy change as PENDING. It is NOT applied: a person approves it in the app window.', inputSchema: { properties: { policy: { type: 'string' }, note: { type: 'string' }, account: { type: 'string' } }, required: ['policy'] }, annotations: write }
   ];
@@ -818,7 +819,7 @@ export const mockGrantOperator = (): string => {
 };
 
 // ---- Agent controls, activity and skill (browser preview stand-ins; the desktop app asks Rust) ----
-let agentControls: AgentControls = { read_only: false, disabled_tools: [] };
+let agentControls: AgentControls = { read_only: false, disabled_tools: [], opt_in_tools: ['send_file'], enabled_tools: [] };
 let agentActivity: AgentActivityEntry[] = [
   { time_ms: Date.now() - 4 * 60_000, tool: 'get_status', write: false, outcome: 'ok', arg_names: [], note: '' },
   { time_ms: Date.now() - 3 * 60_000, tool: 'ping', write: false, outcome: 'ok', arg_names: ['target'], note: '' },
@@ -826,9 +827,9 @@ let agentActivity: AgentActivityEntry[] = [
 ];
 let skillStates: Record<AgentSkillStatus['target'], AgentSkillStatus['state']> = { claude: 'missing', agents: 'missing' };
 
-export const mockAgentControls = (): AgentControls => ({ ...agentControls, disabled_tools: [...agentControls.disabled_tools] });
+export const mockAgentControls = (): AgentControls => ({ ...agentControls, disabled_tools: [...agentControls.disabled_tools], enabled_tools: [...agentControls.enabled_tools] });
 export const mockSetAgentControls = (c: AgentControls): AgentControls => {
-  agentControls = { read_only: c.read_only, disabled_tools: [...c.disabled_tools] };
+  agentControls = { ...agentControls, read_only: c.read_only, disabled_tools: [...c.disabled_tools], enabled_tools: [...c.enabled_tools] };
   return mockAgentControls();
 };
 export const mockAgentActivity = (): AgentActivityEntry[] => [...agentActivity].sort((a, b) => b.time_ms - a.time_ms);

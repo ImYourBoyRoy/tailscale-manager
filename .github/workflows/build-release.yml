@@ -82,7 +82,7 @@ jobs:
       # like a release one, which on Windows means no console, so this proves the pipes work there too.
       - name: Build the program
         run: cargo rustc --manifest-path src-tauri/Cargo.toml --bin tailscale-manager -- -C debug-assertions=off
-      - name: MCP over stdio answers
+      - name: Command line and MCP over stdio answer
         shell: bash
         run: node scripts/mcp-stdio-smoke.mjs "src-tauri/target/debug/tailscale-manager${{ runner.os == 'Windows' && '.exe' || '' }}"
 

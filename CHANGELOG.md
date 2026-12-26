@@ -22,6 +22,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Replace the agent token** on the AI agents page; the old one stops working at once.
 - **Agent commands for your own shell.** PowerShell commands on Windows, the full program path for an AppImage, macOS or Windows, and a button that copies the line that sets the token.
 - **`Ctrl/⌘ 0`** opens the tenth page (Policy); shortcuts are labelled ⌘ on a Mac.
+- **A command line**: `tailscale-manager status`, `devices`, `ping`, `accounts` and `doctor`, with `--json` and meaningful exit codes, plus `--help` and `--version`. Read-only; no window opens.
+- **Agents can send files** with the new `send_file` tool, off until you allow it and limited to ordinary files in your home folder.
+- **Richer MCP tools**: results as structured data with a described shape, a title for each tool, and hints saying which ones can disrupt a connection, so clients can ask first. `list_peers` can be narrowed with `online_only` and `search`.
 - README: contents, status and a troubleshooting table. CI now starts the built program with `--mcp-stdio` on Linux, macOS and Windows.
 
 ### Fixed
@@ -32,6 +35,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Windows builds shipped the agent guide with its file header**, because the checkout changed line endings. Line endings are now fixed for every platform.
 - **Linux AppImage: programs the app starts no longer inherit the bundle's own libraries**, which could break the system tools it calls.
 - **Client updates never offer an older version**, and a dismissed administrator prompt says that nothing was changed.
+- **Agents could switch on Tailscale SSH through `connect`**, although SSH is meant to be your choice only. That argument is now refused.
+- `run_diagnostics` no longer reports the agent server as a problem to an agent that started the server itself.
+- A mistyped command-line option opened the window; it is now an error with a hint.
 - **Settings do not guess.** Switches are locked, with a Try again button, while this device's preferences cannot be read, and unsaved text no longer carries over to another account.
 - The MCP server retries its port every 10 seconds when another program holds it, agrees on a protocol version with the client, and answers event-stream requests the way clients expect.
 - Pages no longer scroll sideways in a small window (Devices, Accounts).

@@ -15,6 +15,7 @@ use crate::admin::AgentAdmin;
 use crate::admin_logic;
 use crate::agent_activity::{self, ActivityLog};
 use crate::agent_controls::{self, ControlStore};
+use crate::agent_schema;
 use crate::agent_tools;
 use crate::debug_logger::{DebugLogger, LogLevel};
 use crate::mcp_guide;
@@ -462,19 +463,32 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str], rea
     if !required.is_empty() {
         schema["required"] = json!(required);
     }
-    json!({
+    let mut entry = json!({
         "name": name,
         "description": description,
         "inputSchema": schema,
-        "annotations": { "readOnlyHint": read_only }
-    })
+        "annotations": agent_schema::annotations(name, read_only)
+    });
+    if let Some(output) = agent_schema::output_schema(name) {
+        entry["outputSchema"] = output;
+    }
+    entry
 }
 
 /// Every tool the server has, whatever the controls allow (the app page lists all of them to switch on and off).
 pub(crate) fn tool_definitions() -> Value {
     json!([
         tool("get_status", "Get current Tailscale status, local IPs, active tailnet, and account details", json!({}), &[], true),
-        tool("list_peers", "List all devices in the Tailnet with online status, IPs, OS, and key expiry", json!({}), &[], true),
+        tool(
+            "list_peers",
+            "List the devices in the tailnet with online status, IPs, OS, and key expiry. On a large tailnet narrow it with online_only or search.",
+            json!({
+                "online_only": { "type": "boolean", "description": "Leave out devices that are offline" },
+                "search": { "type": "string", "description": "Only devices whose name, address, OS or tag contains this text" }
+            }),
+            &[],
+            true,
+        ),
         tool("run_netcheck", "Perform network latency and DERP relay diagnostic check", json!({}), &[], true),
         tool("get_logs", "Retrieve recent debug and query logs from the manager", json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }), &[], true),
         tool("run_diagnostics", "Setup check of this computer: is the Tailscale command found, is the daemon running, is the user allowed to control it, is the client recent enough, and how to fix each problem. Read-only.", json!({}), &[], true),
@@ -538,7 +552,7 @@ pub(crate) fn tool_definitions() -> Value {
         tool(
             "connect",
             "WRITE: bring Tailscale online (tailscale up).",
-            json!({ "exit_node": { "type": "string" }, "ssh": { "type": "boolean" } }),
+            json!({ "exit_node": { "type": "string", "description": "Also route traffic through this exit node (IP or name)" } }),
             &[],
             false,
         ),
@@ -594,6 +608,16 @@ pub(crate) fn tool_definitions() -> Value {
                 "path": { "type": "string", "description": "The entry's path, for https/http entries that have one" }
             }),
             &["mode", "port"],
+            false,
+        ),
+        tool(
+            "send_file",
+            "WRITE: send one file from this computer to another device on the tailnet (Taildrop). Off until the person switches it on in the app. Give the full path of a regular file inside the person's home folder; hidden files and folders, app data and files over 256 MB are refused. Say which file goes to which device before calling this.",
+            json!({
+                "path": { "type": "string", "description": "Full path of the file" },
+                "target": { "type": "string", "description": "Device name or Tailscale IP" }
+            }),
+            &["path", "target"],
             false,
         ),
         tool(
@@ -654,8 +678,9 @@ fn text_result(text: String) -> Value {
     json!({ "content": [{ "type": "text", "text": text }] })
 }
 
-fn pretty<T: Serialize + ?Sized>(v: &T) -> String {
-    serde_json::to_string_pretty(v).unwrap_or_default()
+/// A result as readable JSON and as structured data.
+fn json_of<T: Serialize + ?Sized>(v: &T) -> Value {
+    agent_schema::json_result(serde_json::to_value(v).unwrap_or_default())
 }
 
 fn required_str<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -668,13 +693,13 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
     match name {
         "get_status" => TailscaleCli::get_status(None, &state.logger)
             .await
-            .map(|st| text_result(pretty(&st))),
+            .map(|st| json_of(&st)),
         "list_peers" => TailscaleCli::get_status(None, &state.logger)
             .await
-            .map(|st| text_result(pretty(&st.peer))),
+            .map(|st| json_of(&agent_tools::filter_peers(st.peer.unwrap_or_default(), args.get("online_only").and_then(|v| v.as_bool()).unwrap_or(false), optional_str(args, "search").unwrap_or("")))),
         "run_netcheck" => TailscaleCli::get_netcheck(None, &state.logger)
             .await
-            .map(|nc| text_result(pretty(&nc))),
+            .map(|nc| json_of(&nc)),
         "get_logs" => {
             let limit = args
                 .get("limit")
@@ -683,67 +708,70 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
                 .clamp(1, 500) as usize;
             let logs = state.logger.get_logs();
             let start = logs.len().saturating_sub(limit);
-            Ok(text_result(pretty(&logs[start..])))
+            Ok(json_of(&logs[start..]))
         }
         "run_diagnostics" => {
             // The keychain is only probed by the app window; leave that check out rather than report it falsely.
-            let mut d = crate::diagnostics::run(None, &state.logger, state.listen_status(), None).await;
-            d.checks.retain(|c| c.id != "keychain");
-            d.overall = crate::diagnostics::worst(&d.checks);
-            Ok(text_result(pretty(&d)))
+            // A server the agent started itself has no HTTP side to report on either.
+            let d = if state.token_file.is_some() {
+                crate::diagnostics::without(crate::diagnostics::run(None, &state.logger, state.listen_status(), None).await, &["keychain"])
+            } else {
+                crate::diagnostics::run_headless(&state.logger).await
+            };
+            Ok(json_of(&d))
         }
-        "get_derp_regions" => TailscaleCli::get_derp_regions(None, &state.logger).await.map(|r| text_result(pretty(&r))),
-        "get_lock_status" => TailscaleCli::lock_status(None, &state.logger).await.map(|t| text_result(t.trim().to_string())),
+        "get_derp_regions" => TailscaleCli::get_derp_regions(None, &state.logger).await.map(|r| json_of(&r)),
+        "get_lock_status" => TailscaleCli::lock_status(None, &state.logger).await.map(|t| agent_schema::raw_result(&t)),
         "get_prefs" => TailscaleCli::get_prefs(None, &state.logger)
             .await
-            .map(|p| text_result(pretty(&agent_tools::prefs_view(&p)))),
+            .map(|p| json_of(&agent_tools::prefs_view(&p))),
         "list_routes" => {
             let status = TailscaleCli::get_status(None, &state.logger).await?;
             let prefs = TailscaleCli::get_prefs(None, &state.logger).await?;
-            Ok(text_result(pretty(&agent_tools::routes_view(&status, &prefs))))
+            Ok(json_of(&agent_tools::routes_view(&status, &prefs)))
         }
         "whois" => {
             let target = required_str(args, "target")?;
-            TailscaleCli::whois(target, None, &state.logger).await.map(text_result)
+            TailscaleCli::whois(target, None, &state.logger).await.map(|t| agent_schema::raw_result(&t))
         }
         "ping" => {
             let target = required_str(args, "target")?;
             TailscaleCli::ping_peer(target, None, &state.logger)
                 .await
-                .map(|p| text_result(pretty(&p)))
+                .map(|p| json_of(&p))
         }
         "get_serve_status" => {
             let serve = TailscaleCli::serve_status(None, &state.logger).await.unwrap_or_else(|e| format!("unavailable: {e}"));
             let funnel = TailscaleCli::funnel_status(None, &state.logger).await.unwrap_or_else(|e| format!("unavailable: {e}"));
-            Ok(text_result(pretty(&json!({ "serve": serve.trim(), "funnel": funnel.trim() }))))
+            Ok(json_of(&json!({ "serve": serve.trim(), "funnel": funnel.trim() })))
         }
-        "get_serve_config" => crate::serve::view(None, &state.logger).await.map(|v| text_result(pretty(&crate::serve::agent_view(&v)))),
+        "get_serve_config" => crate::serve::view(None, &state.logger).await.map(|v| json_of(&crate::serve::agent_view(&v))),
         "serve_proxy" => {
             let req: crate::serve::AddRequest = serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {e}"))?;
             let view = crate::serve::add(&req, crate::serve::Actor::Agent, None, &state.logger).await?;
-            Ok(text_result(pretty(&json!({
+            Ok(json_of(&json!({
                 "result": view.notice,
                 "tailnet_only": true,
                 "config": crate::serve::agent_view(&view),
-            }))))
+            })))
         }
         "serve_remove" => {
             let entry: crate::serve::EntryRef = serde_json::from_value(args.clone()).map_err(|e| format!("Invalid arguments: {e}"))?;
             let view = crate::serve::remove(&entry, crate::serve::Actor::Agent, None, &state.logger).await?;
-            Ok(text_result(pretty(&json!({ "result": view.notice, "config": crate::serve::agent_view(&view) }))))
+            Ok(json_of(&json!({ "result": view.notice, "config": crate::serve::agent_view(&view) })))
         }
         "suggest_exit_node" => TailscaleCli::suggest_exit_node(None, &state.logger)
             .await
-            .map(|n| text_result(pretty(&json!({ "suggested_exit_node": n })))),
+            .map(|n| json_of(&json!({ "suggested_exit_node": n }))),
         "get_dns_status" => TailscaleCli::dns_status(None, &state.logger)
             .await
-            .map(|s| text_result(pretty(&s))),
+            .map(|s| json_of(&s)),
         "dns_query" => {
             let name = required_str(args, "name")?;
             let record_type = args.get("type").and_then(|v| v.as_str());
             TailscaleCli::dns_query(name, record_type, None, &state.logger)
                 .await
-                .map(|r| text_result(pretty(&r)))
+                .map(|r| json_of(&r))
         }
         "set_prefs" => {
             let intent = agent_tools::Intent::parse(args)?;
@@ -755,28 +783,31 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
             if intent.needs_admin_approval() {
                 notes.push("Offered subnet routes and exit-node status take effect only after approval in the admin console.");
             }
-            Ok(text_result(pretty(&json!({
+            Ok(json_of(&json!({
                 "applied": intent.touched(),
                 "warnings": warnings,
                 "notes": notes,
                 "prefs": agent_tools::prefs_view(&after),
-            }))))
+            })))
         }
         "connect" => {
             let exit_node = args
                 .get("exit_node")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string());
-            let ssh = args.get("ssh").and_then(|v| v.as_bool());
+            // The SSH server is the person's choice, exactly as in set_prefs.
+            if args.get("ssh").is_some() {
+                return Err("'ssh' cannot be changed through the agent interface. The person can switch Tailscale SSH on in the app (Settings).".to_string());
+            }
             // Plain `tailscale up` plus the requested extras: never force other preferences (e.g. DNS) on the user.
-            let opts = TailscaleUpOptions { exit_node, ssh, ..Default::default() };
+            let opts = TailscaleUpOptions { exit_node, ..Default::default() };
             TailscaleCli::up(opts, None, &state.logger)
                 .await
                 .map(text_result)
         }
         "list_accounts" => TailscaleCli::list_profiles(None, &state.logger)
             .await
-            .map(|p| text_result(pretty(&p))),
+            .map(|p| json_of(&p)),
         "switch_account" => {
             let account = args
                 .get("account")
@@ -798,18 +829,24 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
                 .await
                 .map(text_result)
         }
+        "send_file" => {
+            let target = required_str(args, "target")?;
+            let file = agent_tools::sendable_file(required_str(args, "path")?, std::env::home_dir().as_deref())?;
+            TailscaleCli::send_file(target, &file.path, None, &state.logger).await?;
+            Ok(json_of(&json!({ "sent": file.name, "bytes": file.bytes, "target": target })))
+        }
         "list_admin_devices" => {
             let out = admin_of(state)?.list_devices(optional_str(args, "account")).await?;
-            Ok(text_result(pretty(&out)))
+            Ok(json_of(&out))
         }
         "get_policy" => {
             let out = admin_of(state)?.get_policy(optional_str(args, "account")).await?;
-            Ok(text_result(pretty(&out)))
+            Ok(json_of(&out))
         }
         "validate_policy" => {
             let policy = admin_logic::policy_from_arg(args.get("policy").ok_or("Missing required argument 'policy'")?)?;
             let out = admin_of(state)?.validate_policy(optional_str(args, "account"), &policy).await?;
-            Ok(text_result(pretty(&out)))
+            Ok(json_of(&out))
         }
         "approve_routes" => {
             let device = required_str(args, "device")?;
@@ -821,13 +858,13 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
                 .map(|v| v.as_str().map(str::to_string).ok_or("'routes' must be a list of strings such as \"192.168.1.0/24\""))
                 .collect::<Result<_, _>>()?;
             let out = admin_of(state)?.approve_routes(optional_str(args, "account"), device, &routes).await?;
-            Ok(text_result(pretty(&out)))
+            Ok(json_of(&out))
         }
         "propose_policy" => {
             let policy = admin_logic::policy_from_arg(args.get("policy").ok_or("Missing required argument 'policy'")?)?;
             let note = optional_str(args, "note").unwrap_or("");
             let out = admin_of(state)?.propose_policy(optional_str(args, "account"), &policy, note).await?;
-            Ok(text_result(pretty(&out)))
+            Ok(json_of(&out))
         }
         _ => Err(format!("Unknown tool name: {}", name)),
     }
@@ -1073,7 +1110,7 @@ mod tests {
             .filter(|t| t["annotations"]["readOnlyHint"] == false)
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(write, vec!["connect", "disconnect", "switch_account", "set_exit_node", "set_prefs", "serve_proxy", "serve_remove", "approve_routes", "propose_policy"]);
+        assert_eq!(write, vec!["connect", "disconnect", "switch_account", "set_exit_node", "set_prefs", "serve_proxy", "serve_remove", "send_file", "approve_routes", "propose_policy"]);
         // Funnel puts services on the public internet: no tool may offer it, take a public argument, or reset everything.
         for t in tools {
             let name = t["name"].as_str().unwrap();
@@ -1114,7 +1151,7 @@ mod tests {
     #[tokio::test]
     async fn read_only_mode_hides_and_refuses_write_tools_and_everything_is_recorded() {
         let (state, dir) = temp_state("readonly");
-        state.controls().set(agent_controls::AgentControls { read_only: true, disabled_tools: ["whois".to_string()].into() }).unwrap();
+        state.controls().set(agent_controls::AgentControls { read_only: true, disabled_tools: ["whois".to_string()].into(), ..Default::default() }).unwrap();
         let list = dispatch(&state, rpc("tools/list", json!({}))).await.unwrap().result.unwrap();
         let names: Vec<&str> = list["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
         assert!(names.contains(&"get_status") && names.contains(&"ping"));
@@ -1136,6 +1173,21 @@ mod tests {
         let raw = std::fs::read_to_string(dir.join("agent-activity.jsonl")).unwrap();
         assert!(!raw.contains("100.64.0.1"), "argument values are never recorded");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn sending_files_is_hidden_and_refused_until_the_person_allows_it() {
+        let (state, dir) = temp_state("optin");
+        let has = |list: &Value| list["tools"].as_array().unwrap().iter().any(|t| t["name"] == "send_file");
+        let call = || rpc("tools/call", json!({"name": "send_file", "arguments": {"path": "relative.txt", "target": "nas"}}));
+        assert!(!has(&dispatch(&state, rpc("tools/list", json!({}))).await.unwrap().result.unwrap()));
+        let r = dispatch(&state, call()).await.unwrap().result.unwrap();
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("off until"), "{r}");
+        state.controls().set(agent_controls::AgentControls { enabled_tools: ["send_file".to_string()].into(), ..Default::default() }).unwrap();
+        assert!(has(&dispatch(&state, rpc("tools/list", json!({}))).await.unwrap().result.unwrap()));
+        let r = dispatch(&state, call()).await.unwrap().result.unwrap();
+        assert!(r["content"][0]["text"].as_str().unwrap().contains("full path"), "reaches the tool's own checks: {r}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[tokio::test]
@@ -1175,6 +1227,10 @@ mod tests {
     #[tokio::test]
     async fn bad_arguments_are_refused_before_any_cli_call() {
         let state = McpState::new(DebugLogger::new(10), None);
+        let err = call_tool(&state, "connect", &json!({"ssh": true})).await.unwrap_err();
+        assert!(err.contains("cannot be changed through the agent interface"), "{err}");
+        let err = call_tool(&state, "send_file", &json!({"path": "relative.txt", "target": "nas"})).await.unwrap_err();
+        assert!(err.contains("full path"), "{err}");
         let err = call_tool(&state, "set_prefs", &json!({"ssh": true})).await.unwrap_err();
         assert!(err.contains("cannot be changed through the agent interface"), "{err}");
         let err = call_tool(&state, "set_prefs", &json!({})).await.unwrap_err();

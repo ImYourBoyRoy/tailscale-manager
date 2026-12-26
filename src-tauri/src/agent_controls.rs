@@ -3,6 +3,7 @@
 //! and a `--mcp-stdio` subprocess see the same decision. The rules are pure (`check`, `visible`); the store
 //! only loads and saves. Rust enforces; the page only edits.
 
+use crate::agent_schema::OPT_IN;
 use crate::mcp_server::write_private_file;
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
@@ -18,12 +19,17 @@ pub struct AgentControls {
     pub read_only: bool,
     /// Tools switched off one by one (hidden from `tools/list` and refused when called).
     pub disabled_tools: BTreeSet<String>,
+    /// Tools that are off until the person switches them on (`agent_schema::OPT_IN`) and that they did switch on.
+    pub enabled_tools: BTreeSet<String>,
 }
 
 /// Whether a call may run. The message is what the agent (and the activity log) sees.
 pub fn check(c: &AgentControls, tool: &str, is_write: bool) -> Result<(), String> {
     if c.disabled_tools.contains(tool) {
         return Err(format!("The tool '{tool}' is switched off in Tailscale Manager (AI agents page). Ask the person to turn it on if you need it."));
+    }
+    if OPT_IN.contains(&tool) && !c.enabled_tools.contains(tool) {
+        return Err(format!("The tool '{tool}' is off until the person switches it on in Tailscale Manager (AI agents page)."));
     }
     if c.read_only && is_write {
         return Err(format!("Read-only mode is on in Tailscale Manager, so '{tool}' (which changes things) is refused. Read-only tools still work."));
@@ -39,6 +45,7 @@ pub fn visible(c: &AgentControls, tool: &str, is_write: bool) -> bool {
 /// Drops names that are not real tools, so the file cannot hold stale or invented entries.
 pub fn sanitize(mut c: AgentControls, known: &[String]) -> AgentControls {
     c.disabled_tools.retain(|t| known.iter().any(|k| k == t));
+    c.enabled_tools.retain(|t| OPT_IN.contains(&t.as_str()));
     c
 }
 
@@ -153,7 +160,7 @@ mod tests {
     use super::*;
 
     fn controls(read_only: bool, off: &[&str]) -> AgentControls {
-        AgentControls { read_only, disabled_tools: off.iter().map(|s| s.to_string()).collect() }
+        AgentControls { read_only, disabled_tools: off.iter().map(|s| s.to_string()).collect(), ..Default::default() }
     }
 
     #[test]
@@ -161,6 +168,21 @@ mod tests {
         let c = AgentControls::default();
         assert!(check(&c, "set_prefs", true).is_ok());
         assert!(check(&c, "get_status", false).is_ok());
+    }
+
+    #[test]
+    fn an_opt_in_tool_needs_a_yes_and_read_only_mode_still_wins() {
+        let mut c = AgentControls::default();
+        assert!(!visible(&c, "send_file", true));
+        c.enabled_tools.insert("send_file".to_string());
+        assert!(visible(&c, "send_file", true));
+        c.read_only = true;
+        assert!(!visible(&c, "send_file", true));
+        // A settings file from an older version has no such list: still off.
+        let old: AgentControls = serde_json::from_str(r#"{"read_only":false,"disabled_tools":[]}"#).unwrap();
+        assert!(!visible(&old, "send_file", true));
+        c.enabled_tools.insert("whois".to_string());
+        assert_eq!(sanitize(c, &[]).enabled_tools.len(), 1);
     }
 
     #[test]

@@ -673,19 +673,22 @@ pub fn list_all_mcp_tools() -> serde_json::Value {
 pub struct AgentControlsView {
     read_only: bool,
     disabled_tools: Vec<String>,
+    enabled_tools: Vec<String>,
+    /// The tools that are off until switched on.
+    opt_in_tools: Vec<&'static str>,
 }
 
 #[tauri::command]
 pub fn get_agent_controls(mcp: State<'_, McpState>) -> AgentControlsView {
     let c = mcp.controls_now();
-    AgentControlsView { read_only: c.read_only, disabled_tools: c.disabled_tools.into_iter().collect() }
+    AgentControlsView { read_only: c.read_only, disabled_tools: c.disabled_tools.into_iter().collect(), enabled_tools: c.enabled_tools.into_iter().collect(), opt_in_tools: crate::agent_schema::OPT_IN.to_vec() }
 }
 
 /// Replaces what agents may do. Names that are not tools are dropped.
 #[tauri::command]
-pub fn set_agent_controls(read_only: bool, disabled_tools: Vec<String>, mcp: State<'_, McpState>) -> Res<AgentControlsView> {
+pub fn set_agent_controls(read_only: bool, disabled_tools: Vec<String>, enabled_tools: Vec<String>, mcp: State<'_, McpState>) -> Res<AgentControlsView> {
     let known: Vec<String> = mcp_server::tool_names(true).into_iter().chain(mcp_server::tool_names(false)).collect();
-    let next = crate::agent_controls::sanitize(crate::agent_controls::AgentControls { read_only, disabled_tools: disabled_tools.into_iter().collect() }, &known);
+    let next = crate::agent_controls::sanitize(crate::agent_controls::AgentControls { read_only, disabled_tools: disabled_tools.into_iter().collect(), enabled_tools: enabled_tools.into_iter().collect() }, &known);
     mcp.controls().set(next)?;
     Ok(get_agent_controls(mcp))
 }

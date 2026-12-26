@@ -34,7 +34,7 @@
     return JSON.stringify(sample);
   }
 
-  let controls = $state<AgentControls>({ read_only: false, disabled_tools: [] });
+  let controls = $state<AgentControls>({ read_only: false, disabled_tools: [], opt_in_tools: [], enabled_tools: [] });
   let controlsBusy = $state(false);
 
   async function saveControls(next: AgentControls) {
@@ -171,7 +171,7 @@
             <tr>
               <td class="nowrap"><span class="mono">{t.name}</span></td>
               <td class="muted">{summary(t)}</td>
-              <td>{#if isWrite(t)}<span class="badge warn">Changes state</span>{#if controls.read_only}<div class="hint">Hidden by read-only mode</div>{/if}{:else}<span class="badge">Read-only</span>{/if}</td>
+              <td>{#if isWrite(t)}<span class="badge warn">Changes state</span>{#if controls.read_only}<div class="hint">Hidden by read-only mode</div>{/if}{:else}<span class="badge">Read-only</span>{/if}{#if controls.opt_in_tools.includes(t.name) && !toolEnabled(controls, t.name)}<div class="hint">Off until you allow it</div>{/if}</td>
               <td><Toggle checked={toolEnabled(controls, t.name)} label={`Allow ${t.name}`} disabled={controlsBusy} onchange={(v) => saveControls(setToolEnabled(controls, t.name, v))} /></td>
             </tr>
           {/each}

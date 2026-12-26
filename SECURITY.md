@@ -86,6 +86,10 @@ design are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
   afterwards ("Make private" reports loudly if the entry is still public). This relies on the
   tailnet's own gates (HTTPS certificates, the `funnel` node attribute) for authorisation; the app
   cannot grant them.
+- **An agent sending files off the computer.** `send_file` (Taildrop to a device on your tailnet) is hidden and
+  refused until you switch it on. It resolves links first, then accepts only a regular file inside your home
+  folder with no hidden or app-data folder in its path (where keys, tokens and browser profiles live), up to
+  256 MB. Agents cannot switch on Tailscale SSH, through `connect` or `set_prefs`.
 - **Secret leakage in logs.** `--auth-key` values are masked in the in-app debug log. The log is
   an in-memory ring buffer; it is not written to disk by the application.
 - **Account passwords.** The application never asks for, receives, or stores a Tailscale or
@@ -173,7 +177,7 @@ Off by default. When you enable it for an account, the app holds a **write-capab
 - **The token is a long-lived credential.** There is no automatic rotation; **Replace** on
   the AI agents page issues a new one and the old one stops working at once. Anyone holding it can
   use the write tools (`connect`, `disconnect`, `switch_account`, `set_exit_node`, `set_prefs`,
-  `serve_proxy`, `serve_remove`). `serve_proxy` can expose any local port to your tailnet (never to
+  `serve_proxy`, `serve_remove`, and `send_file` if you allowed it). `serve_proxy` can expose any local port to your tailnet (never to
   the internet), so tailnet access controls still matter.
 - **Unauthenticated liveness endpoint.** `GET /` returns the product name and version only.
 - **Unsigned builds.** Release artifacts are currently unsigned (see the README). Verify that you

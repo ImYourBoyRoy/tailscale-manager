@@ -6,14 +6,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
-    // `tailscale-manager --mcp-stdio`: headless MCP server on stdin/stdout for clients that spawn it.
-    // (A Windows release build has no console, but the pipes its parent gives it work; CI checks that.)
-    if std::env::args().any(|a| a == "--mcp-stdio") {
-        if let Err(e) = tailscale_manager_lib::run_mcp_stdio() {
-            eprintln!("MCP stdio server stopped: {e}");
-            std::process::exit(1);
-        }
-        return;
+    // Commands (`status`, `doctor`, `--mcp-stdio`, ...) run without a window; see cli.rs.
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    if let Some(code) = tailscale_manager_lib::run_cli(&args) {
+        std::process::exit(code);
     }
     tailscale_manager_lib::run();
 }
