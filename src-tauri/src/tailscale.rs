@@ -831,14 +831,16 @@ impl TailscaleCli {
         app: Option<&AppHandle>,
         logger: &DebugLogger,
     ) -> Result<(String, Option<Child>), String> {
-        let user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_else(|_| "user".to_string());
-
         // Linux only: lets this user control tailscaled without root. Not supported (and would
-        // trigger needless elevation prompts) on macOS and Windows.
+        // trigger needless elevation prompts) on macOS and Windows. Skipped when the user is unknown,
+        // so the permission is never given to a made-up name.
         #[cfg(target_os = "linux")]
-        let _ = Self::run_cmd(&["set", &format!("--operator={}", user)], app, logger).await;
-        #[cfg(not(target_os = "linux"))]
-        let _ = &user;
+        {
+            let user = crate::operator::login_user();
+            if !user.is_empty() {
+                let _ = Self::run_cmd(&["set", &format!("--operator={user}")], app, logger).await;
+            }
+        }
 
         logger.log(app, LogLevel::Info, "TailscaleCLI", "Generating Tailscale authentication URL...", None);
 

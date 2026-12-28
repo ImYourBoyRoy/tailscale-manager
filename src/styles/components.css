@@ -444,6 +444,14 @@ table.table {
 .cell-device .cell-sub {
   margin-left: 6px;
 }
+/* name and short name share the button: a long one ends in an ellipsis, the short name giving way first */
+.cell-device .cell-link {
+  display: flex;
+  align-items: baseline;
+}
+.cell-device .cell-link > .cell-sub {
+  flex-shrink: 8;
+}
 /* a value that leads somewhere, inside a key/value list */
 .link {
   min-height: 24px;

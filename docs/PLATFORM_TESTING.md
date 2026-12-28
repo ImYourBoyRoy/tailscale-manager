@@ -309,6 +309,8 @@ Covered by unit tests against the dispatcher; nothing here has been run with a r
 - [ ] **Choosers**: Send file, Share a folder and Save certificate files. Expected: the system chooser opens in front of the window; Cancel changes nothing.
 - [ ] **Drop files** on a device row, also with display scaling at 150 %. Expected: the row under the pointer is highlighted and is the one the files go to.
 - [ ] **Tray under load**: open the tray menu repeatedly while devices come and go. Expected: no freeze; when the Tailscale service stops, the menu says it is unavailable.
+- [ ] **Smallest window** (drag it as narrow as it goes): the device list shows name, address and connection with nothing drawn over anything else; long names end in an ellipsis.
+- [ ] **Permissions card** (Linux): shows your user name. Start the app with `USER` and `LOGNAME` unset: it still does.
 - [ ] **Themes**: System, Light, Dark, and change the desktop's theme while on System. Expected: the window follows at once.
 
 ## Result summary (copy into an issue or PR)

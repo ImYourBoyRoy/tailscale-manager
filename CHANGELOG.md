@@ -41,6 +41,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Signing in could give control of Tailscale to the wrong user.** When the system did not say who was running the app, Linux sign-in granted the operator permission to a user literally named `user`. The app now asks the system for the account name and leaves the permission alone when it cannot tell.
+- **The Permissions card showed a blank user name** in the same situation.
+- **The device list drew names over addresses in a small window.** System, Traffic, Last active and tag labels now step aside (they remain in each device's details), and a long name ends in an ellipsis.
+- **Network showed two different "home relays".** It now names the relay in use, and mentions the fastest one only when they differ.
+- **An account named after its email address was listed twice** in the same row.
 - **The app could freeze** when the tray menu was used while the status was being updated.
 - **The tray no longer claims "Connected" when Tailscale cannot be reached**, and follows account changes at once.
 - **Connection notifications were missed or false** when Tailscale passed through "Starting"; leaving the tailnet is no longer reported as an exit node failure.

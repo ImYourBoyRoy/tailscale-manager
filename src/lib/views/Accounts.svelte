@@ -154,6 +154,9 @@
 
   // ---- per-account actions ----
   let renaming = $state<AccountView | null>(null);
+  /** What the row's second line adds to the name; nothing when it would only repeat it. */
+  const accountDetail = (a: AccountView) => [a.account, a.tailnet === a.account ? '' : a.tailnet].filter((v) => v && v !== tailnet.accountName(a)).join(' · ');
+
   let labelDraft = $state('');
   let removing = $state<AccountView | null>(null);
   let signOutOpen = $state(false);
@@ -255,7 +258,7 @@
               <tr>
                 <td class="cell-medium">
                   <div class="cell-title truncate">{tailnet.accountName(a)}</div>
-                  <div class="cell-sub lg truncate">{a.account}{a.tailnet !== a.account ? ` · ${a.tailnet}` : ''}</div>
+                  {#if accountDetail(a)}<div class="cell-sub lg truncate">{accountDetail(a)}</div>{/if}
                   {#if a.control.custom}<div class="cell-sub truncate"><span class="badge accent">Control server: {a.control.host}</span></div>{/if}
                 </td>
                 <td class="nowrap">

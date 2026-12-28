@@ -270,6 +270,9 @@ pub async fn get_operator_status(app: AppHandle, state: State<'_, AppState>) -> 
 #[tauri::command]
 pub async fn grant_operator(app: AppHandle, state: State<'_, AppState>) -> Res<String> {
     let user = crate::operator::login_user();
+    if user.is_empty() {
+        return Err("Could not tell which user this is, so the operator permission was not changed".to_string());
+    }
     let before = crate::operator::status(cfg!(target_os = "linux"), &user, current_operator(&app, &state).await.as_deref());
     if !before.supported {
         return Err("The operator permission only exists on Linux".to_string());

@@ -16,14 +16,32 @@ release asset. It is **not** an Apple or Windows code-signing certificate and is
 | Private key | `~/.tauri/tailscale-manager-updater.key` on the maintainer's machine (owner-only), created with `tauri signer generate`, no password. Never commit it, paste it into an issue, or put it in the repository. |
 | Public key | in `tauri.conf.json`; also `~/.tauri/tailscale-manager-updater.key.pub`. |
 | CI | repository secret `TAURI_SIGNING_PRIVATE_KEY` (the file's contents) and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` (empty or unset for the current key). |
-| Backup | keep an offline copy. **If the key is lost, installed copies can never be updated in place** and users must reinstall by hand. |
+| Backup | an encrypted offline copy (below). **If the key is lost, installed copies can never be updated in place** and users must reinstall by hand. The GitHub secret is not a backup: it cannot be read back. |
 
-The key was generated before the first release. Because no build with the current public key has
-shipped, it can still be replaced freely: generate a new pair, replace `pubkey` in
-`tauri.conf.json`, update the secret. After the first release, treat it as permanent. To rotate
-it later, ship one release signed with the old key that carries the new public key, then switch.
-If the key leaks, assume anyone can sign an update: publish a manual installer with a new key and
-tell users to reinstall.
+Releases signed with this key have shipped, so treat it as permanent. To rotate it, ship one
+release signed with the old key that carries the new public key, then switch. If the key leaks,
+assume anyone can sign an update: publish a manual installer with a new key and tell users to
+reinstall.
+
+### Backing up the key
+
+The key has no password, so never copy it anywhere as it is. Plug in storage you will keep away from
+this computer, then run:
+
+```bash
+./scripts/release/backup-updater-key.sh /run/media/$USER/<drive-name>
+```
+
+It asks for a passphrase, writes `tailscale-manager-updater-key-<date>.gpg` and decrypts it again to
+confirm it matches the key. Put the passphrase in your password manager: without it the backup cannot
+be opened. To check an old backup, or before restoring one:
+
+```bash
+./scripts/release/backup-updater-key.sh --verify /run/media/$USER/<drive-name>/<file>.gpg
+```
+
+To restore on a new machine: `gpg --output ~/.tauri/tailscale-manager-updater.key --decrypt <file>.gpg`,
+then `chmod 600` it.
 
 ## One-time repository setup
 

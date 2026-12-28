@@ -297,7 +297,7 @@ pub async fn run(app: Option<&AppHandle>, logger: &DebugLogger, mcp: ListenStatu
     let prefs = if status.is_ok() { TailscaleCli::get_prefs(app, logger).await.ok() } else { None };
     let operator = prefs.as_ref().and_then(|p| p.operator_user.clone());
     let control_url = prefs.and_then(|p| p.control_url);
-    let current_user = std::env::var("USER").or_else(|_| std::env::var("USERNAME")).unwrap_or_default();
+    let current_user = crate::operator::login_user();
     assemble(&Probe { cli_path, version, status, operator, control_url, current_user, mcp, keychain_error })
 }
 

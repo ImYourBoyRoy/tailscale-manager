@@ -240,9 +240,9 @@
               {@render sortHead('name', 'Device')}
               {#if showAll}{@render sortHead('account', 'Account')}{/if}
               <th>Address</th>
-              {#if !selected}{@render sortHead('os', 'System')}{/if}
+              {#if !selected}{@render sortHead('os', 'System', 'col-extra')}{/if}
               {@render sortHead('status', 'Connection')}
-              {#if !selected}{@render sortHead('traffic', 'Traffic', 'num')}<th>Last active</th>{/if}
+              {#if !selected}{@render sortHead('traffic', 'Traffic', 'num col-extra')}<th class="col-extra">Last active</th>{/if}
               <th><span class="sr-only">Actions</span></th>
             </tr>
           </thead>
@@ -272,8 +272,8 @@
                     {#if !selected}
                       {#if p.ExitNodeOption && !p.ExitNode}<span class="badge">Exit node</span>{/if}
                       {#if p.PrimaryRoutes?.length}<span class="badge">Subnet router</span>{/if}
-                      {#each (p.Tags ?? []).slice(0, 2) as t (t)}<span class="badge">{t.replace('tag:', '')}</span>{/each}
-                      {#if (p.Tags?.length ?? 0) > 2}<span class="faint" title={p.Tags?.join(', ')}>+{(p.Tags?.length ?? 0) - 2}</span>{/if}
+                      {#each (p.Tags ?? []).slice(0, 2) as t (t)}<span class="badge col-extra">{t.replace('tag:', '')}</span>{/each}
+                      {#if (p.Tags?.length ?? 0) > 2}<span class="faint col-extra" title={p.Tags?.join(', ')}>+{(p.Tags?.length ?? 0) - 2}</span>{/if}
                     {/if}
                   </div>
                 </td>
@@ -281,15 +281,15 @@
                 <td class="nowrap">
                   {#if p.TailscaleIPs?.[0]}<span class="row gap-0"><span class="mono">{p.TailscaleIPs[0]}</span><CopyButton value={p.TailscaleIPs[0]} label="Copy IP of {p.HostName}" /></span>{/if}
                 </td>
-                {#if !selected}<td class="nowrap">{osLabel(p.OS)}</td>{/if}
+                {#if !selected}<td class="nowrap col-extra">{osLabel(p.OS)}</td>{/if}
                 <td class="nowrap">{#if p._self}<span class="faint">–</span>{:else}<span class="badge {badge.tone}">{badge.text}</span>{/if}</td>
                 {#if !selected}
-                  <td class="num nowrap">
+                  <td class="num nowrap col-extra">
                     {#if rate(p) >= 1000}<strong title="Right now">{formatRate(rate(p))}</strong>
                     {:else if traffic(p) > 0}<span class="muted" title="Received {formatBytes(p.RxBytes)}, sent {formatBytes(p.TxBytes)}">{formatBytes(traffic(p))}</span>
                     {:else}<span class="faint">–</span>{/if}
                   </td>
-                  <td class="nowrap faint">{activity(p)}</td>
+                  <td class="nowrap faint col-extra">{activity(p)}</td>
                 {/if}
                 <td class="num nowrap">
                   {#if !p._stale && !p._self}

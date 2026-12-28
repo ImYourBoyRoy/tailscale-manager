@@ -42,6 +42,9 @@
   });
   const best = $derived(rows[0]?.ms ?? 1);
   const preferred = $derived(String(data?.PreferredDERP ?? ''));
+  const fastestName = $derived(regions.find((r) => String(r.id) === preferred)?.name ?? (preferred && preferred !== '0' ? `Region ${preferred}` : ''));
+  const homeCode = $derived(tailnet.self?.Relay ?? '');
+  const homeName = $derived(regions.find((r) => r.code === homeCode)?.name ?? homeCode.toUpperCase());
   // Bar fill as a percentage (4–100) of the slowest scale; applied through the --w custom property.
   const barWidth = (ms: number) => Math.max(4, Math.min(100, (ms / Math.max(best * 6, 120)) * 100));
   const tone = (ms: number) => (ms < 50 ? 'ok' : ms < 150 ? 'warn' : 'danger');
@@ -78,8 +81,8 @@
         {@render yn('NAT varies by destination', data?.MappingVariesByDestIP, false, 'Harder NAT limits direct paths')}
         <div class="stat compact">
           <div class="k">Home relay</div>
-          <div class="v">{regions.find((r) => String(r.id) === preferred)?.name ?? (preferred && preferred !== '0' ? `Region ${preferred}` : '–')}</div>
-          <div class="s">{tailnet.self?.Relay ? `Currently ${tailnet.self.Relay.toUpperCase()}` : ''}</div>
+          <div class="v">{homeName || fastestName || '–'}</div>
+          <div class="s">{homeName && fastestName && homeName !== fastestName ? `${fastestName} measured fastest just now` : ''}</div>
         </div>
       </div>
     </div>

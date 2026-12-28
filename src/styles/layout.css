@@ -363,6 +363,10 @@
   overflow-y: auto;
 }
 @media (max-width: 1080px) {
+  /* the device list keeps name, address and connection; the rest is in each device's details */
+  .table .col-extra {
+    display: none;
+  }
   /* no room for both: the inspector lies over the list instead of squeezing it */
   .split.open {
     grid-template-columns: minmax(0, 1fr);
