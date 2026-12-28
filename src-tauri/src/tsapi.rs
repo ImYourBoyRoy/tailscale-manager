@@ -1277,12 +1277,9 @@ mod tests {
 
     #[tokio::test]
     async fn network_failure_does_not_leak_the_secret() {
-        // Bind then drop to obtain a port with nothing listening.
-        let port = {
-            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            l.local_addr().unwrap().port()
-        };
-        let api = TsApi::with_base_url(&format!("http://127.0.0.1:{port}")).unwrap();
+        // Port 1 is privileged and unused, so the connection is always refused. A port that was bound and
+        // then dropped is not safe here: another test's fake server can be given it while both run.
+        let api = TsApi::with_base_url("http://127.0.0.1:1").unwrap();
         let err = api.list_devices(&api_key(), "-").await.unwrap_err();
         assert!(err.contains("Could not reach"), "{err}");
         assert!(!err.contains("SECRET") && !err.contains("tskey"));
