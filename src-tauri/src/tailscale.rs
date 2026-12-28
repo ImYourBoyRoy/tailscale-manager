@@ -15,7 +15,7 @@ use tauri::AppHandle;
 use tokio::io::AsyncBufReadExt;
 use tokio::process::{Child, Command};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "PascalCase")]
 pub struct TailscaleStatus {
     pub version: Option<String>,
@@ -50,7 +50,7 @@ pub struct TailnetInfo {
     pub stable_id: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "PascalCase")]
 pub struct TailscalePeer {
     #[serde(rename = "ID")]
@@ -121,7 +121,7 @@ pub struct TailscaleUser {
     pub profile_pic_url: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "PascalCase")]
 pub struct NetcheckResult {
     #[serde(rename = "UDP")]

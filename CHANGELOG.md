@@ -41,6 +41,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- **Agents: `whois` rejected device names**, although it said it accepted them. Names are now looked up first.
+- **Agents: relay latency was missing or unreadable.** `run_netcheck` gives milliseconds with region names, nearest first; `get_derp_regions` no longer claims to include latency.
+- **Agents are told at once when read-only mode is on**, and refusals say where a person can turn it off.
+- **A security advisory in a dependency** (`zbus`, RUSTSEC-2026-0724: a D-Bus message could cut the app off from the desktop) is closed by updating it.
 - **Signing in could give control of Tailscale to the wrong user.** When the system did not say who was running the app, Linux sign-in granted the operator permission to a user literally named `user`. The app now asks the system for the account name and leaves the permission alone when it cannot tell.
 - **The Permissions card showed a blank user name** in the same situation.
 - **The device list drew names over addresses in a small window.** System, Traffic, Last active and tag labels now step aside (they remain in each device's details), and a long name ends in an ellipsis.

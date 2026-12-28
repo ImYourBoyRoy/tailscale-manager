@@ -7,7 +7,7 @@
  * routes are presented. `mcp_server.rs` only does the CLI calls around these functions.
  */
 
-use crate::tailscale::{TailscalePeer, TailscalePrefs, TailscaleSetOptions, TailscaleStatus};
+use crate::tailscale::{DerpRegion, NetcheckResult, TailscalePeer, TailscalePrefs, TailscaleSetOptions, TailscaleStatus};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -232,6 +232,56 @@ pub fn filter_peers(peers: HashMap<String, TailscalePeer>, online_only: bool, se
                 || p.tags.iter().flatten().any(|t| hit(t))
         })
         .collect()
+}
+
+/// Whether text is already something `tailscale whois` accepts: an IP address, with or without a port.
+pub fn is_address(target: &str) -> bool {
+    target.parse::<std::net::IpAddr>().is_ok() || target.parse::<std::net::SocketAddr>().is_ok()
+}
+
+/// The Tailscale address of the device a name refers to: its full or short MagicDNS name first (unique in a
+/// tailnet), then its host name when only one device has it.
+pub fn address_of(status: &TailscaleStatus, name: &str) -> Result<String, String> {
+    let wanted = name.trim().trim_end_matches('.').to_lowercase();
+    let devices: Vec<&TailscalePeer> = status.self_node.iter().chain(status.peer.iter().flat_map(|p| p.values())).collect();
+    let dns = |p: &TailscalePeer| p.dns_name.trim_end_matches('.').to_lowercase();
+    let mut hits: Vec<&&TailscalePeer> = devices.iter().filter(|p| dns(p) == wanted || dns(p).split('.').next() == Some(wanted.as_str())).collect();
+    if hits.is_empty() {
+        hits = devices.iter().filter(|p| p.host_name.to_lowercase() == wanted).collect();
+    }
+    match hits.as_slice() {
+        [one] => one.tailscale_ips.iter().flatten().next().cloned().ok_or_else(|| format!("'{name}' has no Tailscale address")),
+        [] => Err(format!("No device called '{name}' was found; list_peers shows the devices.")),
+        _ => Err(format!("More than one device is called '{name}'; use its address or MagicDNS name.")),
+    }
+}
+
+/// The network report as an agent reads it: relay latency in milliseconds with region names, nearest first,
+/// in place of the client's maps of region ids to nanoseconds.
+pub fn netcheck_view(report: &NetcheckResult, regions: &[DerpRegion]) -> Value {
+    let mut relays: Vec<(f64, Value)> = report
+        .region_latency
+        .iter()
+        .flatten()
+        .filter_map(|(id, ns)| {
+            let ns = ns.as_f64().filter(|n| *n > 0.0)?;
+            let id: i64 = id.parse().ok()?;
+            let region = regions.iter().find(|r| r.id == id);
+            let ms = (ns / 100_000.0).round() / 10.0;
+            Some((ms, json!({ "id": id, "code": region.map(|r| r.code.as_str()), "name": region.map(|r| r.name.as_str()), "latency_ms": ms })))
+        })
+        .collect();
+    relays.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let nearest = report.preferred_derp.and_then(|id| regions.iter().find(|r| r.id == i64::from(id))).map(|r| r.name.clone());
+    json!({
+        "udp": report.udp,
+        "ipv4": report.ipv4,
+        "ipv6": report.ipv6,
+        "nat_varies_by_destination": report.mapping_varies_by_dest_ip,
+        "hairpinning": report.hairpinning,
+        "nearest_relay": nearest,
+        "relays": relays.into_iter().map(|(_, v)| v).collect::<Vec<_>>()
+    })
 }
 
 /// The largest file an agent may send.
@@ -526,5 +576,34 @@ mod tests {
         assert_eq!(routers[0]["is_my_exit_node"], true);
         assert_eq!(routers[1]["name"], "zeta");
         assert_eq!(routers[1]["subnet_routes"], json!(["192.168.122.0/24"]));
+    }
+
+    #[test]
+    fn a_device_name_is_turned_into_its_address() {
+        let device = |host: &str, dns: &str, ip: &str| TailscalePeer { host_name: host.into(), dns_name: dns.into(), tailscale_ips: Some(vec![ip.into()]), ..Default::default() };
+        let status = TailscaleStatus {
+            self_node: Some(device("laptop", "laptop.tail.ts.net.", "100.64.0.1")),
+            peer: Some([("a".to_string(), device("NAS", "nas.tail.ts.net.", "100.64.0.2")), ("b".to_string(), device("pi", "pi.tail.ts.net.", "100.64.0.3")), ("c".to_string(), device("pi", "pi-1.tail.ts.net.", "100.64.0.4"))].into()),
+            ..Default::default()
+        };
+        for name in ["nas", "NAS", "nas.tail.ts.net", "nas.tail.ts.net."] {
+            assert_eq!(address_of(&status, name).unwrap(), "100.64.0.2", "{name}");
+        }
+        assert_eq!(address_of(&status, "laptop").unwrap(), "100.64.0.1", "this computer counts too");
+        assert_eq!(address_of(&status, "pi").unwrap(), "100.64.0.3", "the MagicDNS name wins over a shared host name");
+        assert_eq!(address_of(&status, "pi-1").unwrap(), "100.64.0.4");
+        assert!(address_of(&status, "ghost").unwrap_err().contains("No device"));
+        assert!(is_address("100.64.0.2") && is_address("100.64.0.2:443") && is_address("fd7a::1") && !is_address("nas"));
+    }
+
+    #[test]
+    fn relay_latency_reads_in_milliseconds_nearest_first() {
+        let report = NetcheckResult { udp: Some(true), preferred_derp: Some(2), region_latency: Some([("1".to_string(), json!(72_788_191)), ("2".to_string(), json!(30_579_373)), ("9".to_string(), json!(0))].into()), ..Default::default() };
+        let regions = [DerpRegion { id: 1, code: "nyc".into(), name: "New York City".into() }, DerpRegion { id: 2, code: "sfo".into(), name: "San Francisco".into() }];
+        let v = netcheck_view(&report, &regions);
+        assert_eq!(v["nearest_relay"], "San Francisco");
+        assert_eq!(v["relays"].as_array().unwrap().len(), 2, "a region that did not answer is left out");
+        assert_eq!((v["relays"][0]["code"].as_str(), v["relays"][0]["latency_ms"].as_f64()), (Some("sfo"), Some(30.6)));
+        assert_eq!(v["relays"][1]["latency_ms"].as_f64(), Some(72.8));
     }
 }

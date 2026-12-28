@@ -483,7 +483,7 @@ pub(crate) fn tool_definitions() -> Value {
         tool("get_status", "Get current Tailscale status, local IPs, active tailnet, and account details", json!({}), &[], true),
         tool(
             "list_peers",
-            "List the devices in the tailnet with online status, IPs, OS, and key expiry. On a large tailnet narrow it with online_only or search.",
+            "List the other devices in the tailnet with online status, IPs, OS, and key expiry, keyed by node public key. This computer is not listed: it is `Self` in get_status. On a large tailnet narrow it with online_only or search.",
             json!({
                 "online_only": { "type": "boolean", "description": "Leave out devices that are offline" },
                 "search": { "type": "string", "description": "Only devices whose name, address, OS or tag contains this text" }
@@ -491,10 +491,10 @@ pub(crate) fn tool_definitions() -> Value {
             &[],
             true,
         ),
-        tool("run_netcheck", "Perform network latency and DERP relay diagnostic check", json!({}), &[], true),
+        tool("run_netcheck", "Check this computer's network: UDP, IPv4, IPv6, NAT behaviour, and the latency to each relay (DERP) region in milliseconds, nearest first.", json!({}), &[], true),
         tool("get_logs", "Retrieve recent debug and query logs from the manager", json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 500 } }), &[], true),
         tool("run_diagnostics", "Setup check of this computer: is the Tailscale command found, is the daemon running, is the user allowed to control it, is the client recent enough, and how to fix each problem. Read-only.", json!({}), &[], true),
-        tool("get_derp_regions", "Tailscale relay (DERP) regions with the latency from this device to each, nearest first. Read-only.", json!({}), &[], true),
+        tool("get_derp_regions", "The Tailscale relay (DERP) regions: id, code and name. For the latency from this computer to each, use run_netcheck. Read-only.", json!({}), &[], true),
         tool("get_lock_status", "Whether Tailnet Lock is enabled for this tailnet and this device's lock state (tailscale lock status). Read-only.", json!({}), &[], true),
         tool("list_accounts", "List the Tailscale accounts signed in on this device (id, tailnet, login, which one is active)", json!({}), &[], true),
         tool(
@@ -713,9 +713,12 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
         "list_peers" => TailscaleCli::get_status(None, &state.logger)
             .await
             .map(|st| json_of(&agent_tools::filter_peers(st.peer.unwrap_or_default(), args.get("online_only").and_then(|v| v.as_bool()).unwrap_or(false), optional_str(args, "search").unwrap_or("")))),
-        "run_netcheck" => TailscaleCli::get_netcheck(None, &state.logger)
-            .await
-            .map(|nc| json_of(&nc)),
+        "run_netcheck" => {
+            let report = TailscaleCli::get_netcheck(None, &state.logger).await?;
+            // Region names make the report readable; without them the ids still come through.
+            let regions = TailscaleCli::get_derp_regions(None, &state.logger).await.unwrap_or_default();
+            Ok(json_of(&agent_tools::netcheck_view(&report, &regions)))
+        }
         "get_logs" => {
             let limit = args
                 .get("limit")
@@ -747,8 +750,16 @@ async fn call_tool(state: &McpState, name: &str, args: &Value) -> Result<Value, 
             Ok(json_of(&agent_tools::routes_view(&status, &prefs)))
         }
         "whois" => {
-            let target = required_str(args, "target")?;
-            TailscaleCli::whois(target, None, &state.logger).await.map(|t| agent_schema::raw_result(&t))
+            let mut target = required_str(args, "target")?.to_string();
+            // `tailscale whois` takes addresses only, so a device name is looked up first.
+            if target.starts_with('-') {
+                crate::tailscale::validate_target(&target, "whois target")?;
+            }
+            if !agent_tools::is_address(&target) {
+                let status = TailscaleCli::get_status(None, &state.logger).await?;
+                target = agent_tools::address_of(&status, &target)?;
+            }
+            TailscaleCli::whois(&target, None, &state.logger).await.map(|t| agent_schema::raw_result(&t))
         }
         "ping" => {
             let target = required_str(args, "target")?;
@@ -1041,7 +1052,7 @@ pub async fn dispatch_with(state: &McpState, req: JsonRpcRequest, record: bool) 
                     "prompts": { "listChanged": false }
                 },
                 "serverInfo": { "name": "tailscale-manager", "version": SERVER_VERSION },
-                "instructions": mcp_guide::INSTRUCTIONS
+                "instructions": mcp_guide::instructions(state.controls_now().read_only)
             }),
         ),
         "ping" => ok_response(id, json!({})),

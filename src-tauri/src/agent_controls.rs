@@ -32,7 +32,7 @@ pub fn check(c: &AgentControls, tool: &str, is_write: bool) -> Result<(), String
         return Err(format!("The tool '{tool}' is off until the person switches it on in Tailscale Manager (AI agents page)."));
     }
     if c.read_only && is_write {
-        return Err(format!("Read-only mode is on in Tailscale Manager, so '{tool}' (which changes things) is refused. Read-only tools still work."));
+        return Err(format!("Read-only mode is on in Tailscale Manager, so '{tool}' (which changes things) is refused. Read-only tools still work; only the person can turn it off, on the AI agents page."));
     }
     Ok(())
 }

@@ -25,7 +25,8 @@ person keeps the dangerous buttons. Everything below is what the tools do today.
 
 ## Tools
 
-Results come as text and as structured data; lists are under `items` there.
+Results come as text and as structured data; arrays are under `items` there (`list_peers` is an object
+keyed by node key, and leaves out this computer: see `Self` in `get_status`).
 
 Read-only (safe to call freely): `get_status`, `list_peers(online_only?, search?)` (use these on a large tailnet), `list_accounts`, `get_prefs`, `list_routes`,
 `whois(target)`, `ping(target)`, `run_netcheck`, `get_metrics` (direct or relayed traffic), `list_drive_shares`, `get_dns_status`, `dns_query(name, type?)`, `suggest_exit_node`,
