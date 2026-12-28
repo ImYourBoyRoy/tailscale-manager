@@ -7,6 +7,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-28
+
+A redesigned window with a live map of your tailnet, a command line, and an agent server that can do more and is easier to keep in bounds.
+
 ### Added
 
 - **A new window.** Connection card with its switch, grouped navigation, a status bar with live traffic on every page, and redrawn light and dark themes with real depth. Appearance (System, Light, Dark) is also under Settings.
@@ -22,7 +26,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Opening screen and notice.** The window paints an "Opening" screen in your theme the moment it loads, and a short "Opening Tailscale Manager" notification appears when you start the app by hand (not for the login item). The notice can be turned off under Notifications, Opening notice.
 - **Agent layer for the MCP server.** The `initialize` reply now carries instructions (the safe-use rules), and the server offers resources (`tailscale://guide`, `status`, `prefs`, `routes`, `serve`, `dns`) and five prompt workflows (diagnose connectivity, advertise a subnet route, use an exit node, share a local service, review a policy change) with validated arguments.
 - **Agent usage skill** (`skills/tailscale-manager-agent`), embedded in the app and installable from AI agents, Teach your agent, for Claude Code or the shared `~/.agents` folder.
-- **Agent controls.** Read-only mode, a per-tool switch, and a Recent activity list (tool, time, outcome; argument names only, never values). Enforced in Rust for HTTP and `--mcp-stdio`.
+- **Agent controls.** Read-only mode, a per-tool switch, and a Recent activity list (tool, time, outcome; argument names only, never values). Enforced in Rust for HTTP and `--mcp-stdio`. Agents are told on connect when read-only mode is on.
 - **Agent controls are honest about their limit.** The AI agents page says they are a guard rail, not a sandbox; `SECURITY.md` and the README say what they do and do not stop. While the window is open it keeps its own copy of the controls, restores the file if something else edits, deletes or corrupts it, and shows "Settings changed outside the app" under Recent activity (a `--mcp-stdio` process started by the agent's own client cannot be protected this way).
 - **Three read-only MCP tools:** `run_diagnostics`, `get_derp_regions` and `get_lock_status` (agents could not see what the window shows).
 - **About** (sidebar footer, or the command palette): version, a short description with the not-affiliated notice, and links to the author's website (imyourboyroy.com), GitHub profile, the source and releases, and the issue tracker. Package metadata now carries the same homepage, repository and MIT license.
@@ -42,12 +46,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 ### Fixed
 
 - **Agents: `whois` rejected device names**, although it said it accepted them. Names are now looked up first.
-- **Agents: relay latency was missing or unreadable.** `run_netcheck` gives milliseconds with region names, nearest first; `get_derp_regions` no longer claims to include latency.
-- **Agents are told at once when read-only mode is on**, and refusals say where a person can turn it off.
+- **Agents: relay latency was missing or unreadable.** `run_netcheck` now gives milliseconds with region names, nearest first.
 - **A security advisory in a dependency** (`zbus`, RUSTSEC-2026-0724: a D-Bus message could cut the app off from the desktop) is closed by updating it.
 - **Signing in could give control of Tailscale to the wrong user.** When the system did not say who was running the app, Linux sign-in granted the operator permission to a user literally named `user`. The app now asks the system for the account name and leaves the permission alone when it cannot tell.
 - **The Permissions card showed a blank user name** in the same situation.
-- **The device list drew names over addresses in a small window.** System, Traffic, Last active and tag labels now step aside (they remain in each device's details), and a long name ends in an ellipsis.
 - **Network showed two different "home relays".** It now names the relay in use, and mentions the fastest one only when they differ.
 - **An account named after its email address was listed twice** in the same row.
 - **The app could freeze** when the tray menu was used while the status was being updated.
@@ -56,9 +58,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Signing in waits long enough for a slow sign-in link** and says so when none comes, instead of opening a general web page.
 - **A password prompt appears only when a password helps**, and moving files never runs as administrator.
 - **Agents: `connect` with an exit node failed on devices with other changed settings.** It now connects first and then sets the exit node.
-- **Agents: `/api/status` and `/api/peers` ignored the agent controls**; both now follow them and are recorded.
 - **Agents: one slow tool no longer blocks a `--mcp-stdio` client**, changes run one at a time, and a change finishes and is recorded even when the client hangs up.
-- **The agent activity record could repeat what a caller sent** inside an error message; it now keeps a fixed category only.
 - **Sharing `/docs/` silently replaced `/docs`**; this now counts as the same entry.
 - **An applied policy is reported as applied** even if tidying up afterwards fails, and pruning old policy backups cannot touch those of an account with a similar name.
 - **A failed app update can be retried** without downloading it again.
@@ -67,11 +67,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Permissions card ("Control Tailscale without root") now shows **Granted** when your user is already the operator, instead of an always-available Grant button that did nothing visible. Granting reads the result back and says if it did not take effect. The card is hidden on macOS and Windows, where the permission does not exist.
 - **macOS: commands no longer open the Tailscale window.** The CLI inside `Tailscale.app` is told to act as the command line, and Homebrew is found when the app is opened from Finder.
 - **Windows: a refused or failed administrator command is reported as such.** It used to look successful.
-- **Windows builds shipped the agent guide with its file header**, because the checkout changed line endings. Line endings are now fixed for every platform.
 - **Linux AppImage: programs the app starts no longer inherit the bundle's own libraries**, which could break the system tools it calls.
 - **Client updates never offer an older version**, and a dismissed administrator prompt says that nothing was changed.
 - **Agents could switch on Tailscale SSH through `connect`**, although SSH is meant to be your choice only. That argument is now refused.
-- `run_diagnostics` no longer reports the agent server as a problem to an agent that started the server itself.
 - A mistyped command-line option opened the window; it is now an error with a hint.
 - **Settings do not guess.** Switches are locked, with a Try again button, while this device's preferences cannot be read, and unsaved text no longer carries over to another account.
 - The MCP server retries its port every 10 seconds when another program holds it, agrees on a protocol version with the client, and answers event-stream requests the way clients expect.
@@ -171,7 +169,8 @@ not code-signed, so macOS Gatekeeper and Windows SmartScreen will warn on first 
 - The LocalAPI fast path is designed for Linux: it needs the daemon's Unix socket at `TS_SOCKET` or a standard path; on Windows, and wherever the socket is not found, the CLI is used.
 - Release builds are unsigned (macOS Gatekeeper and Windows SmartScreen will warn).
 
-[Unreleased]: https://github.com/imyourboyroy/tailscale-manager/compare/v1.1.1...HEAD
+[Unreleased]: https://github.com/imyourboyroy/tailscale-manager/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/imyourboyroy/tailscale-manager/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/imyourboyroy/tailscale-manager/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/imyourboyroy/tailscale-manager/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/imyourboyroy/tailscale-manager/releases/tag/v1.0.0

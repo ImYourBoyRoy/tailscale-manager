@@ -2,8 +2,7 @@
 
 How a release is cut, how its in-app update is signed and rolled out, and what to do when something
 goes wrong. The release pipeline is [`.github/workflows/build-release.yml`](../.github/workflows/build-release.yml).
-It has never run yet (the repository has no remote), so the first release is also its first test;
-the steps below say what to watch.
+The steps below say what to watch.
 
 ## The update signing key
 
